@@ -62,8 +62,10 @@ TABLES: dict[str, dict[str, Table]] = {
     "commerce": {
         "orders": Table(
             "olist_orders_dataset.csv",
-            "One row per order placed on the Olist marketplace (Sep 2016 to Oct 2018), with its status "
-            "and lifecycle timestamps. Delivery delay in days is "
+            "One row per order placed on the Olist marketplace, with its status and lifecycle timestamps. "
+            "Regular activity runs from Jan 2017 to Aug 2018: before that there are only 329 orders (none in "
+            "Nov 2016), and after it only 20 stray orders in Sep and Oct 2018, none delivered. Treat Aug 2018 "
+            "as the latest complete month. Delivery delay in days is "
             "date_diff('day', order_estimated_delivery_date, order_delivered_customer_date); positive means late.",
             [
                 Column("order_id", "VARCHAR", f"Unique order identifier {ID}.", primary_key=True),
@@ -71,7 +73,9 @@ TABLES: dict[str, dict[str, Table]] = {
                        "Use customers.customer_unique_id to count distinct people.",
                        reference=("customers", "customer_id")),
                 Column("order_status", "VARCHAR", "Order status: delivered, shipped, canceled, unavailable, "
-                       "invoiced, processing, created or approved."),
+                       "invoiced, processing, created or approved. Counts of orders placed include every "
+                       "status. For revenue or sales, exclude canceled and unavailable orders unless the "
+                       "question says otherwise."),
                 Column("order_purchase_timestamp", "TIMESTAMP", "When the customer placed the order. "
                        "Use this for monthly order and revenue trends."),
                 Column("order_approved_at", "TIMESTAMP", "When payment was approved. Null if never approved."),
@@ -254,7 +258,7 @@ TABLES: dict[str, dict[str, Table]] = {
 
 AGENTS = {
     "commerce": (
-        "Olist Brazilian e-commerce marketplace, about 100k orders from Sep 2016 to Oct 2018: orders and "
+        "Olist Brazilian e-commerce marketplace, about 100k orders, mostly Jan 2017 to Aug 2018: orders and "
         "delivery timestamps, order items with prices and freight in BRL, payments, customer review scores "
         "and Portuguese review text, products and categories (Portuguese with English translations), "
         "customers, sellers and their Brazilian cities and states."
