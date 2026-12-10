@@ -1,31 +1,44 @@
+import html
 import json
 import re
 from typing import Any, Dict, List
 
 # ===============POSTPROCESS ANSWER CHAT===============
+_TRAILING_PUNCTUATION = ".,;:!?"
+
+
+def html_link(url: str, text: str) -> str:
+    """An <a> tag opening in a new tab, with the URL and text escaped and no access to the opener window."""
+    return (
+        f'<a href="{html.escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">'
+        f"{html.escape(text, quote=False)}</a>"
+    )
+
+
+def _split_trailing_punctuation(url: str) -> tuple[str, str]:
+    """Separate sentence punctuation after a raw URL, such as the period in "see https://x.com."
+    A closing parenthesis stays when it balances one inside the URL."""
+    trailing = ""
+    while url:
+        last = url[-1]
+        if last in _TRAILING_PUNCTUATION or (last == ")" and url.count("(") < url.count(")")):
+            trailing = last + trailing
+            url = url[:-1]
+        else:
+            break
+    return url, trailing
+
+
 def _link_replacer(match):
-    """
-    This helper function is called for every match found by a regex.
-    It converts a specific match object into the appropriate HTML <a> tag.
-    """
-    # If group 1 matched, it's an existing <a> tag. Return it unchanged.
-    if match.group(1):
+    """Convert one regex match into an <a> tag, leaving existing tags unchanged."""
+    if match.group(1):  # an existing <a> tag
         return match.group(1)
-
-    # If group 2 matched, it's a markdown link. Convert it to HTML.
-    elif match.group(2):
-        text = match.group("text")
-        url = match.group("md_url")
-        return f'<a href="{url}" target="_blank">{text}</a>'
-
-    # If the 'raw_url' group matched, it's a standalone URL. Convert it to HTML.
-    elif match.group("raw_url"):
-        url = match.group("raw_url")
-        return f'<a href="{url}" target="_blank">{url}</a>'
-
-    # Fallback for any other case (should not happen with this regex)
-    else:
-        return match.group(0)
+    if match.group(2):  # a Markdown link [text](url)
+        return html_link(match.group("md_url"), match.group("text"))
+    if match.group("raw_url"):
+        url, trailing = _split_trailing_punctuation(match.group("raw_url"))
+        return html_link(url, url) + trailing
+    return match.group(0)
 
 
 def post_process_link_in_answer(markdown: str) -> str:
@@ -107,7 +120,8 @@ def post_process_answer(answer: str) -> str:
 
 # ===============POSTPROCESS ANSWER TABLE===============
 # Regex definitions remain the same
-markdown_link_regex = re.compile(r"^\s*\[(.*?)\]\((.*?)\)\s*$")
+# Only http(s) links become <a> tags, so a javascript: or data: URL in the data stays plain text.
+markdown_link_regex = re.compile(r"^\s*\[(.*?)\]\((https?://[^\s)]+)\)\s*$", re.IGNORECASE)
 
 
 def post_process_table(table_object: Dict) -> Dict:
@@ -115,7 +129,7 @@ def post_process_table(table_object: Dict) -> Dict:
         for key, value in row.items():
             if isinstance(value, str) and (match := markdown_link_regex.fullmatch(value)):
                 text, url = match.groups()
-                row[key] = f'<a href="{url}" target="_blank">{text}</a>'
+                row[key] = html_link(url, text)
     return table_object
 
 
