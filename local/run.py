@@ -231,6 +231,22 @@ def print_summary(content: dict[str, Any], usage: dict[str, Any]) -> None:
 # ============================================================
 # Main
 # ============================================================
+HISTORY_MESSAGES_KEPT = 20
+
+
+def add_turn(history: list[dict], query: str, content: dict[str, Any]) -> list[dict]:
+    """Append a question and its answer, including the table and chart, keeping the last messages.
+
+    The endpoint trims further for the model; this only stops a long session from growing without bound.
+    """
+    answer = {"role": "assistant", "content": content.get("final_response") or ""}
+    if content.get("final_table_data"):
+        answer["table"] = content["final_table_data"]
+    if content.get("final_chart_data"):
+        answer["chart"] = content["final_chart_data"]
+    return [*history, {"role": "user", "content": query}, answer][-HISTORY_MESSAGES_KEPT:]
+
+
 def build_request(query: str, llm: str, history: list[dict]) -> dict[str, Any]:
     """Same payload shape the serving endpoint receives."""
     payload = {"user_query": query, "llm": llm, "conversation_history": history}
@@ -306,10 +322,7 @@ def main() -> None:
         if not query:
             continue
         content = ask(chain, query, args.llm, history, args.json, args.plot)
-        history += [
-            {"role": "user", "content": query},
-            {"role": "assistant", "content": content.get("final_response") or ""},
-        ]
+        history = add_turn(history, query, content)
 
 
 if __name__ == "__main__":
