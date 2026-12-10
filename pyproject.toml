@@ -23,7 +23,6 @@ local = [
     "rich>=14.2.0,<15",
     "pyyaml>=6",
     "pydantic>=2",
-    "tenacity>=8",
     "requests>=2",
     "duckdb>=1.1",
     "python-dotenv>=1",
