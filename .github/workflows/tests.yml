@@ -13,7 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      # setup-uv publishes full version tags only (no moving v10 tag).
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
       # Python version comes from .python-version. The tests fake the model and use in-memory DuckDB,
