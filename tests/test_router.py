@@ -76,3 +76,24 @@ def test_unparseable_output_falls_back_to_the_user_query(route, output):
 def test_fenced_uppercase_json_with_preamble(route):
     state = route("Decision:\n```JSON\n" + decision(agents_to_use=["commerce"]) + "\n```")
     assert state.agents_to_use == ["commerce"]
+
+
+def test_router_sees_trimmed_history(fake_llm, monkeypatch):
+    monkeypatch.setattr(router_chain, "get_agent_descriptions", lambda agents: "")
+    llm = fake_llm(decision(agents_to_use=["commerce"]))
+    big_table = {"columns": ["n"], "data": [{"n": i} for i in range(100)]}
+    history = [{"role": "user", "content": f"q{i}"} if i % 2 == 0 else {"role": "assistant", "content": f"a{i}", "table": big_table}
+               for i in range(10)]
+    router_chain.router_step({"user_query": "sort that", "conversation_history": history, "llm": "m",
+                              "available_agents": ["commerce", "marketing"]})
+    sent = json.loads(llm.calls[0]["chat_history"])
+    assert [m["content"] for m in sent] == ["q4", "a5", "q6", "a7", "q8", "a9"]
+    assert [("table" in m) for m in sent] == [False, False, False, False, False, True]
+    assert sent[-1]["table"]["complete"] is False and len(sent[-1]["table"]["data"]) == 30
+
+
+def test_history_answer_table_drops_history_only_fields(route):
+    table = {"columns": ["state"], "data": [{"state": "SP"}], "total_rows": 1, "complete": True}
+    state = route(decision(agents_to_use=["history_chat"], direct_answer_content={"response": "Sorted", "table": table, "chart": {}}))
+    assert state.agents_to_use == ["history_chat"]
+    assert state.direct_answer_content["table"] == {"columns": ["state"], "data": [{"state": "SP"}]}

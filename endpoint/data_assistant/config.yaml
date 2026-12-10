@@ -9,6 +9,11 @@ sql_application_config:
   # Rows fetched per query. A query returning more is cut off here and flagged as truncated.
   max_rows_fetched: 1000
 
+# What the router sees of earlier turns. Only the latest answer keeps its table and chart.
+conversation_history:
+  max_messages: 6
+  max_table_rows: 30
+
 schema_retrieval:
   mode: full
   top_k: 25
