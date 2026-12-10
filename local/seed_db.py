@@ -65,8 +65,9 @@ TABLES: dict[str, dict[str, Table]] = {
             "One row per order placed on the Olist marketplace, with its status and lifecycle timestamps. "
             "Regular activity runs from Jan 2017 to Aug 2018: before that there are only 329 orders (none in "
             "Nov 2016), and after it only 20 stray orders in Sep and Oct 2018, none delivered. Treat Aug 2018 "
-            "as the latest complete month. Delivery delay in days is "
-            "date_diff('day', order_estimated_delivery_date, order_delivered_customer_date); positive means late.",
+            "as the latest complete month. For delivery timeliness use days_late and is_late: most orders arrive "
+            "before the promised date, so average days_late is negative almost everywhere, and the latest "
+            "deliveries are those with the highest days_late or the highest share of is_late.",
             [
                 Column("order_id", "VARCHAR", f"Unique order identifier {ID}.", primary_key=True),
                 Column("customer_id", "VARCHAR", "Order-level customer key; each order has its own customer_id. "
@@ -85,7 +86,19 @@ TABLES: dict[str, dict[str, Table]] = {
                        "Null if not delivered."),
                 Column("order_estimated_delivery_date", "TIMESTAMP", "Delivery date promised to the customer "
                        "at purchase."),
+                Column("days_late", "INTEGER", "Days the order arrived after the promised date: positive means "
+                       "late, negative means early, 0 means on the promised day. Null if not delivered."),
+                Column("is_late", "BOOLEAN", "True if the order arrived after the promised day (days_late > 0). "
+                       "Null if not delivered. The share of late orders is avg(is_late::INTEGER)."),
             ],
+            cleanups={
+                # Derived at load, so the sign is in the column's name rather than in a formula to apply.
+                "days_late": "date_diff('day', CAST(order_estimated_delivery_date AS TIMESTAMP), "
+                             "CAST(order_delivered_customer_date AS TIMESTAMP))",
+                # Late means after the promised day; the promised date has no time of day.
+                "is_late": "date_diff('day', CAST(order_estimated_delivery_date AS TIMESTAMP), "
+                           "CAST(order_delivered_customer_date AS TIMESTAMP)) > 0",
+            },
         ),
         "order_items": Table(
             "olist_order_items_dataset.csv",
