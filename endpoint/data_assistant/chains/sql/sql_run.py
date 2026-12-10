@@ -42,9 +42,17 @@ class SQLRepairManager:
     """
 
     def __init__(
-        self, initial_sql: str, cursor: Any, agent_name: str, llm: str, max_retries: int = 3
+        self,
+        initial_sql: str,
+        cursor: Any,
+        agent_name: str,
+        llm: str,
+        max_retries: int = 3,
+        repair_context: dict[str, str] | None = None,
     ):
         self.current_sql = initial_sql
+        # Question, schema and plan, so a repair keeps the query's meaning instead of guessing columns.
+        self.repair_context = repair_context or {}
         self.cursor = cursor
         self.agent_name = agent_name
         self.max_retries = max_retries
@@ -105,6 +113,9 @@ class SQLRepairManager:
             model_name=self.llm,
             invalid_sql=self.current_sql,
             error_message=self.last_error,
+            question=self.repair_context.get("question", ""),
+            schema_context=self.repair_context.get("schema_context", ""),
+            query_plan=self.repair_context.get("query_plan", ""),
         )
         if usage_fix is not None:
             self.token_usage.setdefault("sql_error_token_usage", []).append(usage_fix)
@@ -129,13 +140,18 @@ class SQLRepairManager:
 
 
 def _execute_sql_with_retry(
-    cursor, initial_sql: str, max_retries: int, agent_name: str, llm: str
+    cursor,
+    initial_sql: str,
+    max_retries: int,
+    agent_name: str,
+    llm: str,
+    repair_context: dict[str, str] | None = None,
 ) -> tuple[list, str, dict]:
     """
     Wrapper to maintain backward compatibility with your existing function signature.
     Returns rows, final_sql, and token_usage collected during fix attempts.
     """
-    manager = SQLRepairManager(initial_sql, cursor, agent_name, llm, max_retries)
+    manager = SQLRepairManager(initial_sql, cursor, agent_name, llm, max_retries, repair_context)
     rows, final_sql = manager.execute()
     return rows, final_sql, manager.token_usage
 
@@ -233,6 +249,11 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
             max_retries=max_sql_retries,
             llm=llm,
             agent_name=agent_name,
+            repair_context={
+                "question": revised_query,
+                "schema_context": schema_str,
+                "query_plan": instruction_text,
+            },
         )
         logger.info(
             f"[SQLAgent] execution_complete | agent={agent_name} | "
