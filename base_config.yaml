@@ -10,3 +10,7 @@ llm_service:
     genmini-2.5-pro: {}
   parameters:
     temperature: 0.0
+    # Passed to the provider SDK, which retries rate limits (429) and server errors with backoff.
+    max_retries: 3
+    # Seconds per request; the OpenAI SDK default is 600.
+    timeout: 120

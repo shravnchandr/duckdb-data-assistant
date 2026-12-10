@@ -1,4 +1,6 @@
+import json
 import os
+import threading
 from typing import Any, Dict, Optional, Tuple, Union
 
 import yaml
@@ -42,6 +44,9 @@ class LLMGateway:
 
         self.llm_class = local_chat_model
         self.callback_class = TokenUsageCallbackHandler
+        # Chat models are reused across calls so their HTTP connections are pooled.
+        self._model_cache: Dict[str, Any] = {}
+        self._model_cache_lock = threading.Lock()
 
     def _load_config_from_file(self, config_path: str) -> Dict[str, Any]:
         """Load and parse YAML configuration file."""
@@ -66,7 +71,7 @@ class LLMGateway:
         stage_name: str = "unknown_step",
         model_name: Optional[str] = None,
         output_parser: Runnable = StrOutputParser,  # type:ignore
-        extra_param: dict = {},
+        extra_param: Optional[dict] = None,
         **kwargs: Any,
     ) -> Tuple[Any, Dict[str, Any]]:
         """
@@ -85,15 +90,15 @@ class LLMGateway:
         """
         # Use default model if none specified
         selected_model_name = model_name or self.default_model_name
-        self._get_model_config(selected_model_name)
+        model_config = self._get_model_config(selected_model_name) or {}
 
-        model_params = extra_param if extra_param else self.parameter
+        # Defaults, then the model's own parameters, then this call's.
+        model_params = {**self.parameter, **(model_config.get("parameters") or {}), **(extra_param or {})}
+        llm = self._chat_model(model_params)
 
-        # Create a fresh LLM instance and callback for thread safety
+        # A fresh callback per call, passed in the invoke config, keeps token counts thread-safe
+        # while the model itself is shared.
         token_callback = self.callback_class()
-        llm = self.llm_class(
-            extra_params=model_params, callbacks=[token_callback]
-        )
 
         # Build the chain
         if isinstance(prompt, str):
@@ -107,12 +112,21 @@ class LLMGateway:
 
         chain: Runnable = prompt_template | llm | output_parser()  # type:ignore
 
-        # Invoke the chain and record usage
-        result = chain.invoke(kwargs)
+        # Invoke the chain and record usage. Rate limits and server errors are retried inside the
+        # provider SDK (max_retries in base_config.yaml), which also honors Retry-After.
+        result = chain.invoke(kwargs, config={"callbacks": [token_callback]})
         token_callback.record_usage(step_name=stage_name, mode="single")
 
         # Return the result and the usage report
         return result, token_callback.get_full_usage_report()
+
+    def _chat_model(self, params: Dict[str, Any]) -> Any:
+        """Return a shared chat model for these parameters, creating it on first use."""
+        key = json.dumps(params, sort_keys=True, default=str)
+        with self._model_cache_lock:
+            if key not in self._model_cache:
+                self._model_cache[key] = self.llm_class(extra_params=params)
+            return self._model_cache[key]
 
     def get_available_models(self) -> list[str]:
         """Get list of available model names."""
