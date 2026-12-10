@@ -3,7 +3,7 @@ Docstring for projects.endpoint.data_assistant.chains.core_chain
 """
 
 import json
-from typing import Any, cast
+from typing import Any
 
 from core.base_chain import RAGChain
 from endpoint.data_assistant.schema import DataAssistantState
@@ -61,7 +61,10 @@ class DataAssistantChain(RAGChain):
                 raise ValueError(
                     "The content of the message should be 1, and the endpoint only receives a single text message."
                 )
-            schema_json_str = cast(dict, current_content[0]).get("text", "")
+            first_part = current_content[0]
+            if not isinstance(first_part, dict):
+                raise ValueError("A list message content must contain one {'type': 'text', 'text': ...} part.")
+            schema_json_str = first_part.get("text", "")
 
         else:
             logger.error(f"[ParseRequest] unsupported_content_type | type={type(current_content)}")
@@ -80,6 +83,8 @@ class DataAssistantChain(RAGChain):
         except json.JSONDecodeError:
             logger.error("[ParseRequest] json_parse_failure")
             raise ValueError("The last message content is not a valid JSON string.")
+        if not isinstance(data_dict, dict):
+            raise ValueError("The last message content must be a JSON object.")
 
         # --- Extract required fields ---
         try:
@@ -87,13 +92,16 @@ class DataAssistantChain(RAGChain):
             llm = data_dict["llm"]
             session_id = data_dict.get("session_id")
             conversation_id = data_dict.get("conversation_id")
-            conversation_history = data_dict.get("conversation_history", [])
+            # An explicit null means no history.
+            conversation_history = data_dict.get("conversation_history") or []
+            if not isinstance(conversation_history, list):
+                raise ValueError("conversation_history must be a list of messages.")
 
             logger.info(
                 f"[ParseRequest] parsed_fields | "
                 f"llm={llm} | "
                 f"session_id_present={bool(session_id)} | "
-                f"conversation_id_present={bool(conversation_id)}"
+                f"conversation_id_present={bool(conversation_id)} | "
                 f"conversation_history_len={len(conversation_history)}"
             )
 
