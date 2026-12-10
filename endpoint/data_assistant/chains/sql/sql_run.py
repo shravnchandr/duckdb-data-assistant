@@ -183,7 +183,6 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
         f"[SQLAgent] start | agent={agent_name} | llm={llm} | " f"max_retries={max_sql_retries}"
     )
 
-    agent_name = agent_name.lower()
     connection = cursor = None
     instruction_text: str | None = None
     raw_sql: str | None = None
@@ -193,12 +192,15 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
     try:
         registry = agent_registry()
         # A combined name such as "commerce+marketing" plans one query over every listed agent's tables.
-        unknown = [name for name in agent_name.split(COMBINED_AGENT_SEPARATOR) if name not in registry]
+        # Match names case-insensitively against the registry.
+        registered = {name.lower(): name for name in registry}
+        names = agent_name.split(COMBINED_AGENT_SEPARATOR)
+        unknown = [name for name in names if name.lower() not in registered]
         if unknown:
             raise ValueError(
                 f"No collection mapping found for agent: {unknown}. Available agent names: {list(registry)}"
             )
-        collections = [registry[name][0] for name in agent_name.split(COMBINED_AGENT_SEPARATOR)]
+        collections = [registry[registered[name.lower()]][0] for name in names]
         connection, cursor = get_db_cursor()
 
         logger.debug(

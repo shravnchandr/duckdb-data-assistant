@@ -43,3 +43,11 @@ def test_rejects_anything_but_an_object(text):
 )
 def test_extracts_sql(text):
     assert extract_sql(text) == "SELECT 1"
+
+
+def test_fenced_object_wins_over_braces_in_a_preamble():
+    assert extract_json_object('Using {"hint": 1}:\n```json\n{"response": "ok"}\n```') == {"response": "ok"}
+
+
+def test_non_json_fence_falls_back_to_the_unfenced_object():
+    assert extract_json_object('```sql\nSELECT 1\n```\nAnswer: {"a": 2}') == {"a": 2}

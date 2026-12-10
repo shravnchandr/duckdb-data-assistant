@@ -55,6 +55,7 @@ def format_schema_from_documents(documents):
         col_data = {
             "name": col_name,
             "type": col_type,
+            "nullable": bool(nullable),
             "desc": col_desc,
             "examples": examples if isinstance(examples, list) else [],
         }
@@ -89,7 +90,8 @@ def format_schema_from_documents(documents):
                     ex_str = f" [Examples: {joined_ex}]"
 
                 output_lines.append(
-                    f"    - {col['name']} ({col['type']}): {col['desc']} {ex_str}"
+                    f"    - {col['name']} ({col['type']}{', can be null' if col['nullable'] else ''}): "
+                    f"{col['desc']} {ex_str}"
                 )  # type:ignore
 
         # Relationships

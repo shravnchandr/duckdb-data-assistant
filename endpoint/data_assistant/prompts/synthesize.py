@@ -47,7 +47,7 @@ SYNTHESIZE_RULES = """
 5. **Chart.** Decide whether a chart helps. Return an empty object `{{}}` for `chart` when:
    - there is a single row or a single number,
    - the rows are text such as review messages, even when each text comes with a count, or
-   - a source header says only the first N rows are shown.
+   - a source header says only the first N rows are shown, or that the query was cut off.
    Otherwise:
    - Use a **line** chart for a value over time: the x-axis is the date or month column, in time order.
    - Use a **bar** chart to compare values across categories, in the order of the rows.

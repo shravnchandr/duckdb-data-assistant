@@ -29,20 +29,36 @@ def extract_json_object(text: str) -> dict[str, Any]:
     try:
         parsed = json.loads(candidate)
     except json.JSONDecodeError:
-        # Preamble or postamble around the object: decode from the first brace that parses.
-        decoder = json.JSONDecoder()
-        for start in (i for i, ch in enumerate(candidate) if ch == "{"):
-            try:
-                parsed, _ = decoder.raw_decode(candidate, start)
-                break
-            except json.JSONDecodeError:
-                continue
-        else:
-            raise ValueError("No JSON object found in model output") from None
-
+        parsed = _first_object_in_fence(candidate)
+        if parsed is None:
+            parsed = _first_object_in_text(candidate)
     if not isinstance(parsed, dict):
         raise ValueError(f"Expected a JSON object, got {type(parsed).__name__}")
     return parsed
+
+
+def _first_object_in_fence(text: str) -> dict[str, Any] | None:
+    """The first fenced block that holds a JSON object. A fence marks the payload, so it wins over braces in a
+    preamble such as 'Using {"hint": 1}:'."""
+    for match in _FIRST_FENCE.finditer(text):
+        try:
+            parsed = json.loads(match.group("body"))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _first_object_in_text(text: str) -> Any:
+    """Decode from the first "{" that starts valid JSON, for an unfenced object with text around it."""
+    decoder = json.JSONDecoder()
+    for start in (i for i, ch in enumerate(text) if ch == "{"):
+        try:
+            return decoder.raw_decode(text, start)[0]
+        except json.JSONDecodeError:
+            continue
+    raise ValueError("No JSON object found in model output")
 
 
 def extract_sql(text: str) -> str:

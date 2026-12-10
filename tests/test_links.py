@@ -32,3 +32,17 @@ def test_table_links_are_escaped_and_http_only():
     assert rows[0]["link"] == f'<a href="https://ok.com" {ATTRS}>&lt;b&gt;site&lt;/b&gt;</a>'
     assert rows[1]["link"] == "[click](javascript:alert(1))"
     assert rows[2]["link"] == "[data](data:text/html,hi)"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["```\ncurl https://example.com\n```", "Run `curl https://example.com` first.", "~~~\nsee https://x.com\n~~~"],
+)
+def test_urls_in_code_stay_as_written(text):
+    assert post_process_answer(text) == text
+
+
+def test_bold_conversion_never_rewrites_a_url():
+    assert post_process_answer("See https://x.com/__init__/ and __bold__") == (
+        f'See <a href="https://x.com/__init__/" {ATTRS}>https://x.com/__init__/</a> and **bold**'
+    )
