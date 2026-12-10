@@ -8,6 +8,7 @@ from typing import Any
 from endpoint.data_assistant.config import llm_service
 from endpoint.data_assistant.prompts import ROUTER_PROMPT
 from endpoint.data_assistant.schema import DataAssistantState
+from endpoint.data_assistant.utility.llm_output import extract_json_object
 from langchain_core.runnables import Runnable, RunnableLambda
 from loguru import logger
 
@@ -73,50 +74,16 @@ def router_step(global_state: dict[str, Any]) -> DataAssistantState:
         return global_state_obj
 
     try:
-        # Models often wrap the JSON in ```json fences; strip them as synthesize does.
-        clean_response = response_str.replace("```json", "").replace("```", "").strip()
-        data = json.loads(clean_response)
-
-        global_state_obj.agents_to_use = data.get("agents_to_use") or []
-        global_state_obj.revised_query = data.get("query_for_agents") or global_state_obj.user_query
-        global_state_obj.user_language = data.get("user_language") or None
-        raw_direct_answer_content = data.get("direct_answer_content", None)
-        if isinstance(raw_direct_answer_content, str):
-            raw_direct_answer_content = json.loads(raw_direct_answer_content)
-
-        # The LLM sometimes fills direct_answer_content with empty fields
-        # ({"response": null, "table": {}, "chart": {}}) on the agent path. A non-empty
-        # dict is truthy, which would skip the SQL agents, so data agents take precedence.
-        data_agents = [
-            agent
-            for agent in global_state_obj.agents_to_use
-            if agent.lower() in global_state_obj.available_agents
-        ]
-        if data_agents and raw_direct_answer_content:
-            logger.warning(
-                f"[RouterStep] ignoring_direct_answer | agents={data_agents} | "
-                f"direct_answer_content={raw_direct_answer_content}"
-            )
-            raw_direct_answer_content = None
-
-        global_state_obj.direct_answer_content = raw_direct_answer_content
-
-        logger.info(
-            f"[RouterStep] decision | "
-            f"agents_to_use={global_state_obj.agents_to_use} | "
-            f"direct_answer={bool(global_state_obj.direct_answer_content)} | "
-            f"query_revised={global_state_obj.revised_query != global_state_obj.user_query}"
-        )
-
-    except (json.JSONDecodeError, ValueError):
+        data = extract_json_object(response_str)
+    except ValueError:
         logger.warning(
-            f"[RouterStep] parse_failure | "
-            f"fallback_to_user_query=True | "
-            f"response_preview={response_str[:300]}"
+            f"[RouterStep] parse_failure | fallback_to_user_query=True | response_preview={response_str[:300]}"
         )
         global_state_obj.revised_query = global_state_obj.user_query
         global_state_obj.direct_answer_content = None
         global_state_obj.agents_to_use = []
+    else:
+        _apply_router_decision(global_state_obj, data)
 
     logger.info(
         f"[RouterStep] end | "
@@ -128,3 +95,66 @@ def router_step(global_state: dict[str, Any]) -> DataAssistantState:
 
 
 router_runnable: Runnable = RunnableLambda(func=router_step)
+
+
+DIRECT_ANSWER_PATHS = ("general_chat", "history_chat")
+
+
+def _normalize_agents(raw_agents: Any, available_agents: list[str]) -> tuple[list[str], list[str]]:
+    """Split the router's agent list into known data agents and direct-answer paths.
+
+    Drops non-strings, duplicates and names that are neither, preserving order.
+    """
+    data_agents: list[str] = []
+    direct_paths: list[str] = []
+    for agent in raw_agents if isinstance(raw_agents, list) else []:
+        if not isinstance(agent, str):
+            continue
+        name = agent.strip().lower()
+        if name in available_agents and name not in data_agents:
+            data_agents.append(name)
+        elif name in DIRECT_ANSWER_PATHS and name not in direct_paths:
+            direct_paths.append(name)
+        elif name not in data_agents and name not in direct_paths:
+            logger.warning(f"[RouterStep] unknown_agent_dropped | agent={agent!r} | available={available_agents}")
+    return data_agents, direct_paths
+
+
+def _as_direct_answer(raw: Any) -> dict[str, Any] | None:
+    """Coerce the router's direct answer into {"response", "table", "chart"}, or None if it has no content."""
+    if isinstance(raw, str):
+        try:
+            raw = extract_json_object(raw)
+        except ValueError:
+            raw = {"response": raw}
+    if not isinstance(raw, dict) or not raw.get("response"):
+        return None
+    return {
+        "response": raw["response"],
+        "table": raw.get("table") if isinstance(raw.get("table"), dict) else {},
+        "chart": raw.get("chart") if isinstance(raw.get("chart"), dict) else {},
+    }
+
+
+def _apply_router_decision(state: DataAssistantState, data: dict[str, Any]) -> None:
+    data_agents, direct_paths = _normalize_agents(data.get("agents_to_use"), state.available_agents)
+    query = data.get("query_for_agents")
+    state.revised_query = query if isinstance(query, str) and query.strip() else state.user_query
+    language = data.get("user_language")
+    state.user_language = language if isinstance(language, str) and language.strip() else None
+
+    if data_agents:
+        # Data agents take precedence: the model sometimes also fills direct_answer_content with empty fields.
+        state.agents_to_use = data_agents
+        state.direct_answer_content = None
+    else:
+        direct_answer = _as_direct_answer(data.get("direct_answer_content"))
+        # Without a usable answer or agent, synthesis reports that no data could be retrieved.
+        state.agents_to_use = direct_paths if direct_answer else []
+        state.direct_answer_content = direct_answer
+
+    logger.info(
+        f"[RouterStep] decision | agents_to_use={state.agents_to_use} | "
+        f"direct_answer={bool(state.direct_answer_content)} | "
+        f"query_revised={state.revised_query != state.user_query}"
+    )
