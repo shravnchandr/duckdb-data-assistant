@@ -138,7 +138,8 @@ def make_printer(show_prompts: bool):
             is_sql = "SQL" in _stage_label(event["stage"]) and "plan" not in _stage_label(event["stage"])
             body = Syntax(output, "sql", word_wrap=True) if is_sql else Text(output)
             usage = event["usage"] or {}
-            console.print(Panel(body, title=f"{tag}LLM output", subtitle=f"{usage.get('total_tokens', '?')} tokens", border_style="green"))
+            cached = f", {usage['cached_prompt_tokens']:,} prompt tokens cached" if usage.get("cached_prompt_tokens") else ""
+            console.print(Panel(body, title=f"{tag}LLM output", subtitle=f"{usage.get('total_tokens', '?')} tokens{cached}", border_style="green"))
         elif kind == "llm_error":
             console.print(f"{tag}[red]LLM call failed:[/] {escape(event['error'])}")
         elif kind == "schema_retrieval":
