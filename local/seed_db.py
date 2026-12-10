@@ -23,6 +23,8 @@ import requests
 from .bootstrap import install
 from .catalog import Column, IndexEntry, fq, staged_database, write_agents, write_index
 from .llm import LocalEmbeddings
+from .reference_data import REFERENCE_DIR, city_key_sql
+from .reference_data import download as download_reference_data
 from .warehouse import DATA_DIR
 
 RAW_DIR = DATA_DIR / "raw" / "olist"
@@ -53,6 +55,7 @@ class Table:
     renames: dict[str, str] | None = None  # target column -> CSV column
     cleanups: dict[str, str] | None = None  # target column -> SQL expression over CSV columns, applied at load
     select: str | None = None  # custom SELECT over `src`, used instead of the column casts
+    source: str = "olist"  # "olist" (Kaggle CSVs) or "reference" (public reference data, see reference_data.py)
 
 
 ID = "(32-character hexadecimal)"
@@ -79,6 +82,8 @@ TABLES: dict[str, dict[str, Table]] = {
                        "question says otherwise."),
                 Column("order_purchase_timestamp", "TIMESTAMP", "When the customer placed the order. "
                        "Use this for monthly order and revenue trends."),
+                Column("order_purchase_date", "DATE", "Date the order was placed; joins to calendar.date and "
+                       "exchange_rates.date.", reference=("calendar", "date")),
                 Column("order_approved_at", "TIMESTAMP", "When payment was approved. Null if never approved."),
                 Column("order_delivered_carrier_date", "TIMESTAMP", "When the seller handed the order to the "
                        "carrier. Null if not shipped."),
@@ -92,6 +97,7 @@ TABLES: dict[str, dict[str, Table]] = {
                        "Null if not delivered. The share of late orders is avg(is_late::INTEGER)."),
             ],
             cleanups={
+                "order_purchase_date": "CAST(order_purchase_timestamp AS TIMESTAMP)",
                 # Derived at load, so the sign is in the column's name rather than in a formula to apply.
                 "days_late": "date_diff('day', CAST(order_estimated_delivery_date AS TIMESTAMP), "
                              "CAST(order_delivered_customer_date AS TIMESTAMP))",
@@ -186,8 +192,14 @@ TABLES: dict[str, dict[str, Table]] = {
                 Column("customer_zip_code_prefix", "VARCHAR", "First five digits of the customer's postal code.",
                        reference=("geolocation", "zip_code_prefix")),
                 Column("customer_city", "VARCHAR", "Customer city in lowercase Portuguese without accents."),
-                Column("customer_state", "VARCHAR", "Two-letter Brazilian state code, for example SP, RJ or MG."),
+                Column("customer_state", "VARCHAR", "Two-letter Brazilian state code, for example SP, RJ or MG.",
+                       reference=("states", "state_code")),
+                Column("customer_municipality_key", "VARCHAR", "Normalized city and state that join to "
+                       "municipalities.municipality_key, for city population. About 0.6% of customers are in "
+                       "districts that are not municipalities and have no match.",
+                       reference=("municipalities", "municipality_key")),
             ],
+            cleanups={"customer_municipality_key": f"{city_key_sql('customer_city')} || '|' || customer_state"},
         ),
         "sellers": Table(
             "olist_sellers_dataset.csv",
@@ -198,8 +210,13 @@ TABLES: dict[str, dict[str, Table]] = {
                 Column("seller_zip_code_prefix", "VARCHAR", "First five digits of the seller's postal code.",
                        reference=("geolocation", "zip_code_prefix")),
                 Column("seller_city", "VARCHAR", "Seller city in lowercase Portuguese."),
-                Column("seller_state", "VARCHAR", "Two-letter Brazilian state code."),
+                Column("seller_state", "VARCHAR", "Two-letter Brazilian state code.",
+                       reference=("states", "state_code")),
+                Column("seller_municipality_key", "VARCHAR", "Normalized city and state that join to "
+                       "municipalities.municipality_key. Sellers in districts or with misspelled cities have no match.",
+                       reference=("municipalities", "municipality_key")),
             ],
+            cleanups={"seller_municipality_key": f"{city_key_sql('seller_city')} || '|' || seller_state"},
         ),
         "geolocation": Table(
             "olist_geolocation_dataset.csv",
@@ -210,7 +227,7 @@ TABLES: dict[str, dict[str, Table]] = {
                 Column("latitude", "DOUBLE", "Average latitude."),
                 Column("longitude", "DOUBLE", "Average longitude."),
                 Column("city", "VARCHAR", "Most common city name for the prefix."),
-                Column("state", "VARCHAR", "Two-letter Brazilian state code."),
+                Column("state", "VARCHAR", "Two-letter Brazilian state code.", reference=("states", "state_code")),
             ],
             # The raw file has ~1M points with many per prefix; joining it directly multiplies rows.
             select="""
@@ -221,6 +238,97 @@ TABLES: dict[str, dict[str, Table]] = {
                        mode(geolocation_state) AS state
                 FROM src GROUP BY geolocation_zip_code_prefix
             """,
+        ),
+        "regions": Table(
+            "regions.csv",
+            "Brazil's five regions with population and GDP summed from their states (IBGE). Use it for region-level "
+            "figures such as revenue per person in a region.",
+            [
+                Column("region_code", "VARCHAR", "Region code: N (North), NE (Northeast), CO (Center-West), "
+                       "SE (Southeast) or S (South).", primary_key=True),
+                Column("region_name", "VARCHAR", "Region name in Portuguese: Norte, Nordeste, Centro-Oeste, "
+                       "Sudeste or Sul."),
+                Column("state_count", "INTEGER", "Number of states in the region."),
+                Column("population_2017", "INTEGER", "IBGE population estimate for 2017."),
+                Column("population_2018", "INTEGER", "IBGE population estimate for 2018."),
+                Column("gdp_2017_brl", "BIGINT", "Gross domestic product in 2017, in Brazilian reais."),
+                Column("gdp_per_capita_2017_brl", "DOUBLE", "GDP per person in 2017, in Brazilian reais."),
+            ],
+            source="reference",
+        ),
+        "states": Table(
+            "states.csv",
+            "Brazil's 26 states and the Federal District (DF), with population and GDP from IBGE, the national "
+            "statistics office. Use it for state-level per-capita figures; use regions for region-level figures.",
+            [
+                Column("state_code", "VARCHAR", "Two-letter state code, as in customer_state and seller_state.",
+                       primary_key=True),
+                Column("state_name", "VARCHAR", "State name in Portuguese."),
+                Column("region_code", "VARCHAR", "Region the state belongs to.", reference=("regions", "region_code")),
+                Column("population_2017", "INTEGER", "IBGE population estimate for 2017."),
+                Column("population_2018", "INTEGER", "IBGE population estimate for 2018."),
+                Column("gdp_2017_brl", "BIGINT", "Gross domestic product in 2017, in Brazilian reais."),
+                Column("gdp_per_capita_2017_brl", "DOUBLE", "GDP per person in 2017, in Brazilian reais."),
+            ],
+            source="reference",
+        ),
+        "municipalities": Table(
+            "municipalities.csv",
+            "Brazil's municipalities (cities and towns) with their state and 2018 population, from IBGE.",
+            [
+                Column("municipality_key", "VARCHAR", "Normalized name and state, such as 'sao paulo|SP'; joins "
+                       "to customers.customer_municipality_key and sellers.seller_municipality_key.",
+                       primary_key=True),
+                Column("municipality_id", "INTEGER", "IBGE municipality code."),
+                Column("municipality_name", "VARCHAR", "Official name in Portuguese, with accents."),
+                Column("state_code", "VARCHAR", "Two-letter state code.", reference=("states", "state_code")),
+                Column("population_2018", "INTEGER", "IBGE population estimate for 2018."),
+            ],
+            cleanups={"municipality_key": f"{city_key_sql('municipality_name')} || '|' || state_code"},
+            source="reference",
+        ),
+        "calendar": Table(
+            "calendar.csv",
+            "One row per day from Sep 2016 to Dec 2018, with Brazilian national holidays and the biggest "
+            "e-commerce dates. Join on orders.order_purchase_date for weekday, holiday or sales-event analysis.",
+            [
+                Column("date", "DATE", "The day.", primary_key=True),
+                Column("year", "INTEGER", "Year."),
+                Column("month", "INTEGER", "Month number, 1 to 12."),
+                Column("month_start", "DATE", "First day of the month; joins to inflation.month."),
+                Column("weekday", "VARCHAR", "Day of the week in English, for example Monday."),
+                Column("is_weekend", "BOOLEAN", "True on Saturday and Sunday."),
+                Column("holiday_name", "VARCHAR", "Name of the national holiday in Portuguese, such as Natal or "
+                       "Carnaval; null on other days."),
+                Column("is_holiday", "BOOLEAN", "True on national holidays."),
+                Column("is_business_day", "BOOLEAN", "True on weekdays that are not national holidays."),
+                Column("retail_event", "VARCHAR", "Black Friday, Cyber Monday or Mother's Day (second Sunday of "
+                       "May, a major gift date in Brazil); null on other days."),
+            ],
+            source="reference",
+        ),
+        "exchange_rates": Table(
+            "exchange_rates.csv",
+            "US dollar exchange rate (PTAX selling rate) from Banco Central do Brasil, one row per day from Sep "
+            "2016 to Dec 2018; weekends and holidays carry the latest business day's rate. To convert an amount in "
+            "BRL to USD, join on the date and divide by usd_brl.",
+            [
+                Column("date", "DATE", "The day.", primary_key=True, reference=("calendar", "date")),
+                Column("usd_brl", "DOUBLE", "Brazilian reais per US dollar."),
+                Column("rate_date", "DATE", "Business day the rate was published; earlier than date on weekends "
+                       "and holidays."),
+            ],
+            source="reference",
+        ),
+        "inflation": Table(
+            "inflation.csv",
+            "Monthly consumer price inflation in Brazil (IPCA) from Banco Central do Brasil, Sep 2016 to Dec "
+            "2018. Join on calendar.month_start or date_trunc('month', a date).",
+            [
+                Column("month", "DATE", "First day of the month.", primary_key=True),
+                Column("ipca_pct", "DOUBLE", "Price change during the month, in percent."),
+            ],
+            source="reference",
         ),
     },
     "marketing": {
@@ -274,7 +382,9 @@ AGENTS = {
         "Olist Brazilian e-commerce marketplace, about 100k orders, mostly Jan 2017 to Aug 2018: orders and "
         "delivery timestamps, order items with prices and freight in BRL, payments, customer review scores "
         "and Portuguese review text, products and categories (Portuguese with English translations), "
-        "customers, sellers and their Brazilian cities and states."
+        "customers, sellers and their Brazilian cities and states. Also Brazilian reference data: regions, "
+        "states and municipalities with population and GDP, a calendar with holidays and sales events such as Black "
+        "Friday, daily USD/BRL exchange rates and monthly inflation."
     ),
     "marketing": (
         "Olist seller acquisition funnel: about 8k marketing-qualified leads with "
@@ -369,12 +479,15 @@ def build(source: Path = RAW_DIR, *, with_embeddings: bool = False) -> None:
     if missing:
         raise FileNotFoundError(f"Missing CSVs in {source}: {', '.join(missing)}")
 
+    download_reference_data(REFERENCE_DIR)
+    sources = {"olist": source, "reference": REFERENCE_DIR}
+
     embeddings = LocalEmbeddings() if with_embeddings else None
     with staged_database() as conn:
         for agent, tables in TABLES.items():
             entries = []
             for name, table in tables.items():
-                conn.execute(f"CREATE TABLE {fq(name)} AS {table_sql(table, source / table.csv)}")
+                conn.execute(f"CREATE TABLE {fq(name)} AS {table_sql(table, sources[table.source] / table.csv)}")
                 count, profile = table_profile(conn, name, [col.name for col in table.columns])
                 print(f"  {agent}.{name}: {count:,} rows")
                 for col in table.columns:
