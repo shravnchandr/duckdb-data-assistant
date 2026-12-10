@@ -76,8 +76,12 @@ def _read_agent_registry() -> dict[str, tuple[str, str]]:
     return {agent: (index_table, description) for agent, index_table, description in rows}
 
 
+@functools.cache
 def read_table_index(agent: str) -> list[tuple[str, int, list[float] | None]]:
-    """(table name, row count, embedding) for every table of an agent."""
+    """(table name, row count, embedding) for every table of an agent.
+
+    Read once per process, like the agent registry: the database is read-only while the runner uses it.
+    """
     catalog, schema = catalog_location()
     conn = _database().cursor()
     try:
@@ -153,73 +157,11 @@ def connect() -> LocalConnection:
 # ============================================================
 # Vector search
 # ============================================================
-class LocalVectorIndex:
-    def __init__(self, index_name: str) -> None:
-        self.index_name = index_name
-
-    def similarity_search(
-        self,
-        query_vector: list[float] | None = None,
-        columns: list[str] | None = None,
-        num_results: int = 10,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        """Return column metadata in index order or ranked by cosine similarity."""
-        columns = columns or ["*"]
-        where, filter_params = [], []
-        for column, value in (kwargs.get("filters") or {}).items():
-            values = list(value) if isinstance(value, (list, tuple)) else [value]
-            if not values:
-                # An empty list matches nothing; "IN ()" would be a syntax error.
-                where.append("FALSE")
-                continue
-            where.append(f"{column} IN ({', '.join('?' for _ in values)})")
-            filter_params += values
-        where_sql = f" WHERE {' AND '.join(where)}" if where else ""
-
-        is_zero_vector = not query_vector or not any(query_vector)
-        conn = _database().cursor()
-        try:
-            if is_zero_vector:
-                rows = conn.execute(
-                    f"SELECT {', '.join(columns)}, 0.0 AS score FROM {self.index_name}{where_sql} "
-                    f"ORDER BY table_name, ordinal LIMIT ?",
-                    [*filter_params, num_results],
-                ).fetchall()
-            else:
-                missing = conn.execute(
-                    f"SELECT count(*) FROM {self.index_name} WHERE embedding IS NULL"
-                ).fetchone()[0]
-                if missing:
-                    raise RuntimeError(
-                        f"{self.index_name} has {missing} rows without embeddings. "
-                        "Run `python -m local.seed_db --with-embeddings`."
-                    )
-                rows = conn.execute(
-                    f"SELECT {', '.join(columns)}, "
-                    f"list_cosine_similarity(embedding, ?::DOUBLE[]) AS score "
-                    f"FROM {self.index_name}{where_sql} ORDER BY score DESC LIMIT ?",
-                    [list(query_vector), *filter_params, num_results],
-                ).fetchall()
-        finally:
-            conn.close()
-
-        data_array = [list(row) for row in rows]
-        table_col = columns.index("table_name") if "table_name" in columns else None
-        column_col = columns.index("column_name") if "column_name" in columns else None
-        trace.record(
-            "schema_retrieval",
-            index=self.index_name,
-            rows=len(rows),
-            tables=sorted({row[table_col] for row in rows}) if table_col is not None else [],
-            zero_query_vector=is_zero_vector,
-            filters=kwargs.get("filters"),
-            hits=[(row[table_col], row[column_col], row[-1]) for row in rows]
-            if table_col is not None and column_col is not None
-            else [],
-        )
-        return {
-            "manifest": {"column_count": len(columns) + 1},
-            "result": {"row_count": len(data_array), "data_array": data_array},
-        }
+def read_column_index(index_name: str, columns: list[str]) -> list[tuple]:
+    """Every row of a column index (one per column of each table), in table and column order."""
+    conn = _database().cursor()
+    try:
+        return conn.execute(f"SELECT {', '.join(columns)} FROM {index_name} ORDER BY table_name, ordinal").fetchall()
+    finally:
+        conn.close()
 

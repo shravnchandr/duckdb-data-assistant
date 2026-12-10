@@ -48,7 +48,8 @@ The data is not included in this repository. Olist publishes it on Kaggle under
 | marketing | `marketing_qualified_leads`, `closed_deals` | What is the lead conversion rate by acquisition channel? |
 
 The reference tables come from public Brazilian sources and are downloaded on the
-first seed to `local/data/raw/reference`, with no credentials needed:
+first seed to `local/data/raw/reference`, with no credentials needed. To seed without
+network access, pass `--reference-source <dir>` with the six CSVs:
 
 - `regions`, `states`, `municipalities`: population and GDP from
   [IBGE](https://servicodados.ibge.gov.br/api/docs), Brazil's statistics office.
@@ -59,8 +60,9 @@ first seed to `local/data/raw/reference`, with no credentials needed:
   holidays carry the latest business day's.
 
 They join through foreign keys: `customers` and `sellers` have a municipality key (city
-and state, normalized the same way on both sides), `orders` has `order_purchase_date`,
-and state codes join to `states`, which join to `regions`.
+and state, normalized the same way on both sides), `orders` has `order_purchase_date`
+(to `calendar` and `exchange_rates`), `calendar.month_start` joins to `inflation`, and
+state codes join to `states`, which join to `regions`.
 
 The loader renames `product_name_lenght` and `product_description_lenght` to
 `..._length`, and reduces the geolocation file to one row per zip code prefix so
@@ -88,9 +90,9 @@ How a question becomes a schema:
 2. **Rank** (`endpoint/data_assistant/utility/schema_retrieval.py`). The question is
    embedded with the same model, and the `top_k` tables with the highest cosine
    similarity are "matched".
-3. **Bridge**. Foreign keys form a graph of tables. Breadth-first search finds the
-   tables on join paths between matched tables, up to `bridge_slack` joins longer than
-   the shortest path, because the shortest one isn't always the one the question means.
+3. **Bridge**. Foreign keys form a graph of tables. Search finds the tables on simple
+   join paths between matched tables, up to `bridge_slack` joins longer than the shortest
+   path, because the shortest one isn't always the one the question means.
 4. **Lookup**. Small tables a selected table references (`lookup_max_rows`) and every
    parent of a matched table (`include_parents`) are added.
 5. **Format** (`endpoint/data_assistant/utility/vector_util.py`). Only the selected
@@ -108,7 +110,7 @@ uv run --locked python -m local.eval_retrieval --top-k 3 --verbose
 ```
 
 On this schema, retrieving every needed table for all 21 questions took `top_k: 4`,
-which sends about 73% of the full schema text. With `top_k: 3` it was 19 of 21, and the
+which sends about 74% of the full schema text. With `top_k: 3` it was 19 of 21, and the
 misses were silent: a missing `exchange_rates` table produced a revenue figure ten times
 too high, with no error. So full mode stays the default here; vector mode pays off once a
 schema is too large to send whole.

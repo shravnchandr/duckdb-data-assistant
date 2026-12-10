@@ -4,7 +4,6 @@ import duckdb
 
 import endpoint.data_assistant.chains.sql.sql_run as sql_run
 import local.seed_db as seed_db
-import local.warehouse as warehouse
 from endpoint.data_assistant.utility.vector_util import format_schema_from_documents
 from local.seed_db import TABLES, table_profile, table_sql
 
@@ -20,15 +19,6 @@ def test_sql_agent_matches_registered_names_case_insensitively(monkeypatch, fake
     assert result["error"] is None and result["result_data"] == [{"n": 2}]
     assert result["agent_name"] == "Commerce"
     assert collections == [{"Commerce": "commerce_schema"}]
-
-
-def test_empty_filter_list_matches_nothing(monkeypatch):
-    conn = duckdb.connect()
-    conn.execute("CREATE TABLE idx (table_name VARCHAR, ordinal INTEGER, column_name VARCHAR)")
-    conn.execute("INSERT INTO idx VALUES ('orders', 0, 'order_id')")
-    monkeypatch.setattr(warehouse, "_database", lambda: conn)
-    result = warehouse.LocalVectorIndex("idx").similarity_search(columns=["table_name", "column_name"], filters={"table_name": []})
-    assert result["result"]["row_count"] == 0
 
 
 def test_load_pipeline_instruments_once(monkeypatch):

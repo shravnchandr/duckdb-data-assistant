@@ -23,6 +23,7 @@ import requests
 from .bootstrap import install
 from .catalog import Column, IndexEntry, TableDoc, fq, staged_database, write_agents, write_index, write_table_index
 from .llm import LocalEmbeddings
+from .reference_data import FILES as REFERENCE_FILES
 from .reference_data import REFERENCE_DIR, city_key_sql
 from .reference_data import download as download_reference_data
 from .warehouse import DATA_DIR
@@ -295,7 +296,8 @@ TABLES: dict[str, dict[str, Table]] = {
                 Column("date", "DATE", "The day.", primary_key=True),
                 Column("year", "INTEGER", "Year."),
                 Column("month", "INTEGER", "Month number, 1 to 12."),
-                Column("month_start", "DATE", "First day of the month; joins to inflation.month."),
+                Column("month_start", "DATE", "First day of the month; joins to inflation.month.",
+                       reference=("inflation", "month")),
                 Column("weekday", "VARCHAR", "Day of the week in English, for example Monday."),
                 Column("is_weekend", "BOOLEAN", "True on Saturday and Sunday."),
                 Column("holiday_name", "VARCHAR", "Name of the national holiday in Portuguese, such as Natal or "
@@ -470,7 +472,7 @@ def table_profile(
     return row_count, profile
 
 
-def build(source: Path = RAW_DIR, *, with_embeddings: bool = False) -> None:
+def build(source: Path = RAW_DIR, *, with_embeddings: bool = False, reference_source: Path | None = None) -> None:
     install()
     source = source.resolve()
     if source == RAW_DIR.resolve():
@@ -479,8 +481,14 @@ def build(source: Path = RAW_DIR, *, with_embeddings: bool = False) -> None:
     if missing:
         raise FileNotFoundError(f"Missing CSVs in {source}: {', '.join(missing)}")
 
-    download_reference_data(REFERENCE_DIR)
-    sources = {"olist": source, "reference": REFERENCE_DIR}
+    if reference_source is None:
+        download_reference_data(REFERENCE_DIR)
+        reference_source = REFERENCE_DIR
+    reference_source = reference_source.resolve()
+    missing = [name for name in REFERENCE_FILES if not (reference_source / name).exists()]
+    if missing:
+        raise FileNotFoundError(f"Missing reference CSVs in {reference_source}: {', '.join(missing)}")
+    sources = {"olist": source, "reference": reference_source}
 
     embeddings = LocalEmbeddings() if with_embeddings else None
     with staged_database() as conn:
@@ -503,7 +511,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--source", type=Path, default=RAW_DIR,
                         help=f"Directory holding the 11 Olist CSVs (default: {RAW_DIR}, downloaded if missing).")
+    parser.add_argument("--reference-source", type=Path,
+                        help=f"Directory holding the reference CSVs (default: {REFERENCE_DIR}, downloaded if missing).")
     parser.add_argument("--with-embeddings", action="store_true",
                         help="Embed each table for optional vector schema retrieval (--retrieval vector).")
     args = parser.parse_args()
-    build(args.source, with_embeddings=args.with_embeddings)
+    build(args.source, with_embeddings=args.with_embeddings, reference_source=args.reference_source)

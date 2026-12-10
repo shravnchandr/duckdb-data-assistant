@@ -91,3 +91,29 @@ def test_inflation_dates_become_iso():
 )
 def test_city_key_matches_ibge_names_and_olist_text(name, key):
     assert duckdb.connect().execute(f"SELECT {city_key_sql('?')}", [name]).fetchone()[0] == key
+
+
+def test_exchange_rates_start_from_a_quote_before_the_range():
+    series = [{"data": "02/09/2016", "valor": "3.25"}, {"data": "05/09/2016", "valor": "3.30"}]  # Fri, Mon
+    rows = exchange_rate_rows(series, date(2016, 9, 3), date(2016, 9, 5))  # starts on a Saturday
+    assert [(r["date"], r["rate_date"]) for r in rows] == [
+        ("2016-09-03", "2016-09-02"), ("2016-09-04", "2016-09-02"), ("2016-09-05", "2016-09-05")]
+
+
+def test_csv_writes_never_leave_a_partial_file(tmp_path, monkeypatch):
+    from local import reference_data
+
+    target = tmp_path / "rates.csv"
+    reference_data._write(target, [{"a": 1}])
+    assert target.read_text() == "a\n1\n" or target.read_text() == "a\r\n1\r\n"
+    assert list(tmp_path.iterdir()) == [target]
+
+    class Boom(Exception):
+        pass
+
+    def fail_midway(self, rows):
+        raise Boom
+    monkeypatch.setattr(reference_data.csv.DictWriter, "writerows", fail_midway)
+    with pytest.raises(Boom):
+        reference_data._write(target, [{"a": 2}])
+    assert "1" in target.read_text()  # the earlier complete file is untouched
