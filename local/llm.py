@@ -78,8 +78,11 @@ class TokenUsageCallbackHandler(BaseCallbackHandler):
     def record_usage(self, step_name: str, mode: str = "single") -> None:
         prompt_tokens = sum(u.get("input_tokens", 0) for u in self._usages)
         completion_tokens = sum(u.get("output_tokens", 0) for u in self._usages)
+        # Prompt tokens served from the provider's prompt cache (LangChain's input_token_details.cache_read).
+        cached_tokens = sum((u.get("input_token_details") or {}).get("cache_read", 0) or 0 for u in self._usages)
         self._report = {
             "prompt_tokens": prompt_tokens,
+            "cached_prompt_tokens": cached_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens,
             "prompt_tokens_details": {step_name: prompt_tokens},
