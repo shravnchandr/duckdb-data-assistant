@@ -16,6 +16,11 @@ DATA_DIR = LOCAL_DIR / "data"
 AGENTS_TABLE = "agents"
 
 
+def table_index_name(agent: str) -> str:
+    """Index with one row (and one embedding) per table, used by vector schema retrieval."""
+    return f"{agent}_tables"
+
+
 @functools.cache
 def catalog_location() -> tuple[str, str]:
     """(catalog, schema) the endpoint queries, read once from the endpoint config."""
@@ -69,6 +74,23 @@ def _read_agent_registry() -> dict[str, tuple[str, str]]:
     finally:
         conn.close()
     return {agent: (index_table, description) for agent, index_table, description in rows}
+
+
+def read_table_index(agent: str) -> list[tuple[str, int, list[float] | None]]:
+    """(table name, row count, embedding) for every table of an agent."""
+    catalog, schema = catalog_location()
+    conn = _database().cursor()
+    try:
+        return conn.execute(
+            f"SELECT table_name, row_count, embedding FROM {catalog}.{schema}.{table_index_name(agent)} "
+            "ORDER BY table_name"
+        ).fetchall()
+    except duckdb.CatalogException as e:
+        raise RuntimeError(
+            f"{db_path()} has no {table_index_name(agent)} table. Rebuild it with `python -m local.seed_db`."
+        ) from e
+    finally:
+        conn.close()
 
 
 # ============================================================

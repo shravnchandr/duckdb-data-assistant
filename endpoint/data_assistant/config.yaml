@@ -14,6 +14,16 @@ conversation_history:
   max_messages: 6
   max_table_rows: 30
 
+# How the query planner gets the schema. "full" sends every table of the agents, "vector" sends only the tables
+# chosen by endpoint/data_assistant/utility/schema_retrieval.py. Vector mode needs table embeddings:
+# `python -m local.seed_db --with-embeddings`.
 schema_retrieval:
   mode: full
-  top_k: 25
+  # Vector mode: tables matched by similarity to the question, before bridge and lookup tables are added.
+  top_k: 4
+  # Vector mode: bridge tables lie on join paths up to this many joins longer than the shortest.
+  bridge_slack: 1
+  # Vector mode: tables with at most this many rows are added when a selected table references them.
+  lookup_max_rows: 100
+  # Vector mode: also add every table a matched table references, whatever its size.
+  include_parents: true

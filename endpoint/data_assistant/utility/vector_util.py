@@ -4,8 +4,10 @@ import functools
 from collections import defaultdict
 from typing import cast
 
+from endpoint.data_assistant.utility.schema_retrieval import SelectedTable, TableCandidate, select_tables
+from local import trace
 from local.llm import LocalEmbeddings, embedding_model_name
-from local.warehouse import LocalVectorIndex
+from local.warehouse import LocalVectorIndex, read_table_index
 from loguru import logger
 
 
@@ -139,48 +141,79 @@ def _search(index, query_vector: list[float], num_results: int, filters: dict | 
     return cast(list, search_results["result"].get("data_array") or [])
 
 
-def retrieve_schemas_str(
+def _column_docs(catalog_name: str, schema_name: str, agents: dict[str, str]) -> list:
+    return [
+        doc
+        for index in agents.values()
+        for doc in _search(LocalVectorIndex(f"{catalog_name}.{schema_name}.{index}"), [], ALL_ROWS)
+    ]
+
+
+def select_schema_tables(
+    catalog_name: str, schema_name: str, agents: dict[str, str], query: str, retrieval: dict | None = None
+) -> tuple[list[SelectedTable], list]:
+    """Vector mode's table choice for a question, and the column docs of all the agents' tables.
+
+    Separate from retrieve_schema_context so the evaluation (local/eval_retrieval.py) runs exactly the same code.
+    """
+    retrieval = retrieval or {}
+    docs = _column_docs(catalog_name, schema_name, agents)
+    candidates = []
+    for agent in agents:
+        for table, row_count, vector in read_table_index(agent):
+            if vector is None:
+                raise RuntimeError(
+                    "Tables have no embeddings. Rebuild with `python -m local.seed_db --with-embeddings`, "
+                    "using the same LOCAL_EMBEDDING_MODEL as the runner."
+                )
+            candidates.append(TableCandidate(table, row_count, vector))
+    # doc layout follows SCHEMA_INDEX_COLUMNS: [2]=table, [8]=is_fk, [9]=related_table
+    foreign_keys = sorted({(doc[2], doc[9]) for doc in docs if doc[8] and doc[9]})
+
+    question_vector = _embeddings(embedding_model_name()).embed_query(query)
+    selected = select_tables(
+        question_vector,
+        candidates,
+        foreign_keys,
+        top_k=int(retrieval.get("top_k", 4)),
+        lookup_max_rows=int(retrieval.get("lookup_max_rows", 100)),
+        bridge_slack=int(retrieval.get("bridge_slack", 1)),
+        include_parents=bool(retrieval.get("include_parents", True)),
+    )
+    return selected, docs
+
+
+def retrieve_schema_context(
     catalog_name: str,
     schema_name: str,
-    collection_name: str,
+    agents: dict[str, str],
     query: str | None = None,
     retrieval: dict | None = None,
 ) -> str:
-    """
-    Builds the schema context for the query-plan prompt.
+    """Build the schema text for the query-plan prompt.
+
+    agents maps each agent the question uses to its column index table. Several agents are retrieved together,
+    so join paths between their tables (such as closed_deals -> sellers) are found.
 
     retrieval["mode"]:
-      "full"   (default) every column in the index, i.e. an all-zero query vector.
-      "vector" embed `query`, keep the `top_k` most similar columns, then add the
-               primary/foreign keys of every matched table so join paths survive.
-               Uses the embedding model that built the local index.
+      "full"   (default) every table of the agents.
+      "vector" only the tables chosen by schema_retrieval.select_tables: the top_k tables most similar to the
+               question, the bridge tables that join them, and small lookup tables they reference.
     """
     retrieval = retrieval or {}
-    full_index_name = f"{catalog_name}.{schema_name}.{collection_name}"
-    index = LocalVectorIndex(full_index_name)
-
     if retrieval.get("mode", "full") != "vector":
-        return format_schema_from_documents(_search(index, [], ALL_ROWS))
-
+        return format_schema_from_documents(_column_docs(catalog_name, schema_name, agents))
     if not query:
         raise ValueError("Vector schema retrieval needs the user query.")
-    query_vector = _embeddings(embedding_model_name()).embed_query(query)
-    hits = _search(index, query_vector, int(retrieval.get("top_k", 25)))
 
-    # doc layout follows SCHEMA_INDEX_COLUMNS: [2]=table, [3]=column, [5]=is_pk, [8]=is_fk
-    matched_tables = sorted({doc[2] for doc in hits})
-    table_docs = (
-        # Key columns only need the matched tables' metadata, not similarity scores.
-        _search(index, [], ALL_ROWS, filters={"table_name": matched_tables})
-        if matched_tables
-        else []
+    selected, docs = select_schema_tables(catalog_name, schema_name, agents, query, retrieval)
+    trace.record(
+        "schema_selection",
+        candidates=len({doc[2] for doc in docs}),
+        tables=[(t.name, t.reason, t.score, t.detail) for t in selected],
     )
-    hit_columns = {(doc[2], doc[3]) for doc in hits}
-    key_docs = [
-        doc for doc in table_docs if (doc[2], doc[3]) not in hit_columns and (doc[5] or doc[8])
-    ]
     logger.info(
-        f"[SchemaRetrieval] vector | index={full_index_name} | hits={len(hits)} | "
-        f"tables={len(matched_tables)} | added_keys={len(key_docs)}"
+        f"[SchemaRetrieval] vector | selected={[(t.name.rsplit('.', 1)[-1], t.reason) for t in selected]}"
     )
-    return format_schema_from_documents(hits + key_docs)
+    keep = {t.name for t in selected}
+    return format_schema_from_documents([doc for doc in docs if doc[2] in keep])

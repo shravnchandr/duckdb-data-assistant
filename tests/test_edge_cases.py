@@ -12,14 +12,14 @@ from local.seed_db import TABLES, table_profile, table_sql
 def test_sql_agent_matches_registered_names_case_insensitively(monkeypatch, fake_llm, duckdb_cursor):
     monkeypatch.setattr(sql_run, "agent_registry", lambda: {"Commerce": ("commerce_schema", "Orders")})
     collections = []
-    monkeypatch.setattr(sql_run, "retrieve_schemas_str", lambda **kw: collections.append(kw["collection_name"]) or "schema")
+    monkeypatch.setattr(sql_run, "retrieve_schema_context", lambda **kw: collections.append(kw["agents"]) or "schema")
     monkeypatch.setattr(sql_run, "get_db_cursor", lambda: (type("C", (), {"close": lambda self: None})(), duckdb_cursor))
     fake_llm("plan", "SELECT count(*) AS n FROM orders")
     result = sql_run.run_sql_agent({"agent_name": "commerce", "revised_query": "q", "llm": "m", "catalog_name": "c",
                                     "schema_name": "s", "max_sql_retries": 0})
     assert result["error"] is None and result["result_data"] == [{"n": 2}]
     assert result["agent_name"] == "Commerce"
-    assert collections == ["commerce_schema"]
+    assert collections == [{"Commerce": "commerce_schema"}]
 
 
 def test_empty_filter_list_matches_nothing(monkeypatch):
@@ -36,14 +36,14 @@ def test_load_pipeline_instruments_once(monkeypatch):
     import local.run as cli
     from endpoint.data_assistant.config import llm_service
 
-    for obj, name in [(llm_service, "invoke"), (sql_chain, "run_sql_agent"), (sql_run, "retrieve_schemas_str"),
+    for obj, name in [(llm_service, "invoke"), (sql_chain, "run_sql_agent"), (sql_run, "retrieve_schema_context"),
                       (cli, "_instrumented")]:
         monkeypatch.setattr(obj, name, getattr(obj, name))
     monkeypatch.setattr(cli, "_instrumented", False)
     cli.load_pipeline()
-    wrapped = (llm_service.invoke, sql_chain.run_sql_agent, sql_run.retrieve_schemas_str)
+    wrapped = (llm_service.invoke, sql_chain.run_sql_agent, sql_run.retrieve_schema_context)
     cli.load_pipeline()
-    assert (llm_service.invoke, sql_chain.run_sql_agent, sql_run.retrieve_schemas_str) == wrapped
+    assert (llm_service.invoke, sql_chain.run_sql_agent, sql_run.retrieve_schema_context) == wrapped
 
 
 def test_table_profile_counts_rows_nulls_and_examples(monkeypatch):

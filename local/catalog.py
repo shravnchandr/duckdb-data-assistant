@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 import duckdb
 
 from .llm import LocalEmbeddings
-from .warehouse import AGENTS_TABLE, catalog_location, db_path
+from .warehouse import AGENTS_TABLE, catalog_location, db_path, table_index_name
 
 
 @dataclass(frozen=True)
@@ -61,12 +61,49 @@ def index_table_name(agent: str) -> str:
     return f"{agent}_schema"
 
 
-def write_index(
-    conn: duckdb.DuckDBPyConnection,
-    agent: str,
-    entries: list[IndexEntry],
-    embeddings: LocalEmbeddings | None,
+@dataclass(frozen=True)
+class TableDoc:
+    """What the table index stores about one table."""
+
+    table: str
+    description: str
+    row_count: int
+    columns: list[Column]
+
+
+def table_document(doc: TableDoc) -> str:
+    """The text embedded for a table: its name, description and column names with their descriptions.
+
+    Column names and descriptions are included so that a question about, say, "population" can match a table
+    whose own description does not use that word.
+    """
+    columns = "; ".join(f"{col.name}: {col.description.split('. ')[0].rstrip('.')}" for col in doc.columns)
+    return f"Table {doc.table}: {doc.description}\nColumns: {columns}"
+
+
+def write_table_index(
+    conn: duckdb.DuckDBPyConnection, agent: str, docs: list[TableDoc], embeddings: LocalEmbeddings | None
 ) -> None:
+    """One row per table for schema retrieval (see endpoint/data_assistant/utility/schema_retrieval.py).
+
+    Embeddings are optional: without them the index still lists the tables, and vector retrieval explains how to
+    build them.
+    """
+    texts = [table_document(doc) for doc in docs]
+    vectors = embeddings.embed_documents(texts) if embeddings else [None] * len(docs)
+    conn.execute(f"""
+        CREATE TABLE {fq(table_index_name(agent))} (
+            table_name VARCHAR, description VARCHAR, row_count BIGINT, content VARCHAR, embedding DOUBLE[]
+        )
+    """)
+    conn.executemany(
+        f"INSERT INTO {fq(table_index_name(agent))} VALUES (?, ?, ?, ?, ?)",
+        [(fq(d.table), d.description, d.row_count, text, vector) for d, text, vector in zip(docs, texts, vectors, strict=True)],
+    )
+
+
+def write_index(conn: duckdb.DuckDBPyConnection, agent: str, entries: list[IndexEntry]) -> None:
+    """One row per column: the source of the schema text the planner sees, and of the foreign keys."""
     catalog, schema = catalog_location()
     rows = []
     for ordinal, e in enumerate(entries):
@@ -84,11 +121,9 @@ def write_index(
             related_column VARCHAR, embedding DOUBLE[]
         )
     """)
-    texts = [f"{row[3]}.{row[4]} ({row[5]})\n{row[1]}" for row in rows]
-    vectors = embeddings.embed_documents(texts) if embeddings else [None] * len(rows)
     conn.executemany(
         f"INSERT INTO {fq(index_table_name(agent))} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [(*row, vector) for row, vector in zip(rows, vectors, strict=True)],
+        [(*row, None) for row in rows],
     )
 
 
