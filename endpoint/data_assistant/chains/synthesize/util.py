@@ -1,6 +1,5 @@
 import json
 import re
-from decimal import Decimal
 from typing import Any, Dict, List, Union
 
 # ===============POSTPROCESS SQL QUERY===============
@@ -163,9 +162,8 @@ TABLE_DECIMAL_PLACES = 2
 
 
 def _round_for_display(value: Any) -> Any:
+    # Results hold floats, not DECIMAL values: the SQL agent converts those when fetching.
     if isinstance(value, float):
-        return round(value, TABLE_DECIMAL_PLACES)
-    if isinstance(value, Decimal):
         return round(value, TABLE_DECIMAL_PLACES)
     return value
 
@@ -175,7 +173,7 @@ def postprocess_convert_sql_output_to_table(validation_data_list: List[List[Dict
     Converts a list of result lists (from multiple agents) into a specific
     table dictionary format with 'columns' and 'data' keys.
 
-    Decimal numbers are rounded for display; the query results themselves are left unchanged.
+    Floats are rounded for display; the query results themselves are left unchanged.
     """
     validation_data_list = [
         [{k: _round_for_display(v) for k, v in row.items()} if isinstance(row, dict) else row for row in result]

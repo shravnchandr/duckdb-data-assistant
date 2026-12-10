@@ -101,3 +101,12 @@ def test_truncation_is_reported_to_the_answer_step():
     result["truncated"] = True
     _aggregate_result(state, [result], max_rows=2)
     assert "more than 3 rows; the query was cut off after 3, showing the first 2" in state.formatted_context
+
+
+def test_decimal_results_become_numbers(duckdb_cursor, fake_llm):
+    """DuckDB returns DECIMAL for count(*) * 100.0; it used to reach the response as the string '200.0'."""
+    fake_llm()
+    rows, _, error = run(duckdb_cursor, "SELECT count(*) * 100.0 AS pct, sum(price) * 1.5 AS amount FROM orders", max_retries=0)
+    assert error is None
+    assert rows == [{"pct": 200.0, "amount": 45.75}]
+    assert all(type(v) is float for v in rows[0].values())
