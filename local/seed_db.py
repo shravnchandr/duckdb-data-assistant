@@ -1,0 +1,365 @@
+"""Build the local database from the Olist Brazilian e-commerce and marketing funnel datasets on Kaggle.
+
+Creates two agents:
+  commerce   orders, items, payments, reviews, products, customers, sellers, geolocation
+  marketing  marketing-qualified leads and the deals closed with them
+
+The CSVs are downloaded once to local/data/raw/olist using Kaggle API credentials
+from KAGGLE_USERNAME / KAGGLE_KEY or ~/.kaggle/kaggle.json. Pass --source to load
+CSVs you downloaded yourself.
+"""
+
+import argparse
+import json
+import os
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import duckdb
+import requests
+
+from .bootstrap import install
+from .catalog import Column, IndexEntry, fq, staged_database, write_agents, write_index
+from .llm import LocalEmbeddings
+from .warehouse import DATA_DIR
+
+RAW_DIR = DATA_DIR / "raw" / "olist"
+KAGGLE_DATASETS = {
+    "olistbr/brazilian-ecommerce": [
+        "olist_customers_dataset.csv",
+        "olist_geolocation_dataset.csv",
+        "olist_order_items_dataset.csv",
+        "olist_order_payments_dataset.csv",
+        "olist_order_reviews_dataset.csv",
+        "olist_orders_dataset.csv",
+        "olist_products_dataset.csv",
+        "olist_sellers_dataset.csv",
+        "product_category_name_translation.csv",
+    ],
+    "olistbr/marketing-funnel-olist": [
+        "olist_closed_deals_dataset.csv",
+        "olist_marketing_qualified_leads_dataset.csv",
+    ],
+}
+
+
+@dataclass(frozen=True)
+class Table:
+    csv: str
+    description: str
+    columns: list[Column]
+    renames: dict[str, str] | None = None  # target column -> CSV column
+    cleanups: dict[str, str] | None = None  # target column -> SQL expression over CSV columns, applied at load
+    select: str | None = None  # custom SELECT over `src`, used instead of the column casts
+
+
+ID = "(32-character hexadecimal)"
+BRL = "in Brazilian reais (BRL)"
+
+TABLES: dict[str, dict[str, Table]] = {
+    "commerce": {
+        "orders": Table(
+            "olist_orders_dataset.csv",
+            "One row per order placed on the Olist marketplace (Sep 2016 to Oct 2018), with its status "
+            "and lifecycle timestamps. Delivery delay in days is "
+            "date_diff('day', order_estimated_delivery_date, order_delivered_customer_date); positive means late.",
+            [
+                Column("order_id", "VARCHAR", f"Unique order identifier {ID}.", primary_key=True),
+                Column("customer_id", "VARCHAR", "Order-level customer key; each order has its own customer_id. "
+                       "Use customers.customer_unique_id to count distinct people.",
+                       reference=("customers", "customer_id")),
+                Column("order_status", "VARCHAR", "Order status: delivered, shipped, canceled, unavailable, "
+                       "invoiced, processing, created or approved."),
+                Column("order_purchase_timestamp", "TIMESTAMP", "When the customer placed the order. "
+                       "Use this for monthly order and revenue trends."),
+                Column("order_approved_at", "TIMESTAMP", "When payment was approved. Null if never approved."),
+                Column("order_delivered_carrier_date", "TIMESTAMP", "When the seller handed the order to the "
+                       "carrier. Null if not shipped."),
+                Column("order_delivered_customer_date", "TIMESTAMP", "When the customer received the order. "
+                       "Null if not delivered."),
+                Column("order_estimated_delivery_date", "TIMESTAMP", "Delivery date promised to the customer "
+                       "at purchase."),
+            ],
+        ),
+        "order_items": Table(
+            "olist_order_items_dataset.csv",
+            "Bridge table with one row per item in an order, linking orders to products and sellers. "
+            f"Revenue (GMV) is sum(price), plus freight_value when shipping is included; amounts {BRL}.",
+            [
+                Column("order_id", "VARCHAR", "Order containing this item.", primary_key=True,
+                       reference=("orders", "order_id")),
+                Column("order_item_id", "INTEGER", "Sequence number of the item within the order (1, 2, ...). "
+                       "The number of items in an order is its max order_item_id.", primary_key=True),
+                Column("product_id", "VARCHAR", "Product sold.", reference=("products", "product_id")),
+                Column("seller_id", "VARCHAR", "Seller who fulfilled the item.", reference=("sellers", "seller_id")),
+                Column("shipping_limit_date", "TIMESTAMP", "Deadline for the seller to hand the item to the carrier."),
+                Column("price", "DOUBLE", f"Item price {BRL}, excluding freight."),
+                Column("freight_value", "DOUBLE", f"Freight charged for this item {BRL}."),
+            ],
+        ),
+        "order_payments": Table(
+            "olist_order_payments_dataset.csv",
+            f"Payments for each order. An order can be paid with several methods, one row per payment; amounts {BRL}.",
+            [
+                Column("order_id", "VARCHAR", "Order being paid.", primary_key=True, reference=("orders", "order_id")),
+                Column("payment_sequential", "INTEGER", "Sequence number of this payment within the order.",
+                       primary_key=True),
+                Column("payment_type", "VARCHAR", "Payment method: credit_card, boleto (Brazilian bank slip), "
+                       "voucher, debit_card or not_defined."),
+                Column("payment_installments", "INTEGER", "Number of installments chosen for credit card payments."),
+                Column("payment_value", "DOUBLE", f"Amount paid {BRL}, including freight."),
+            ],
+        ),
+        "order_reviews": Table(
+            "olist_order_reviews_dataset.csv",
+            "Customer satisfaction reviews submitted after delivery, about one per order. Review titles and "
+            "messages are free text written by customers in Brazilian Portuguese and are often empty.",
+            [
+                Column("review_id", "VARCHAR", f"Review identifier {ID}. A few reviews cover several orders."),
+                Column("order_id", "VARCHAR", "Order being reviewed.", reference=("orders", "order_id")),
+                Column("review_score", "INTEGER", "Satisfaction score from 1 (worst) to 5 (best)."),
+                Column("review_comment_title", "VARCHAR", "Review title in Portuguese. Usually null."),
+                Column("review_comment_message", "VARCHAR", "Review text in Portuguese. Null for about 59% of reviews."),
+                Column("review_creation_date", "TIMESTAMP", "When the satisfaction survey was sent to the customer."),
+                Column("review_answer_timestamp", "TIMESTAMP", "When the customer answered the survey."),
+            ],
+        ),
+        "products": Table(
+            "olist_products_dataset.csv",
+            "Products sold on Olist with their Portuguese category name and physical attributes. Join "
+            "category_translation for English category names.",
+            [
+                Column("product_id", "VARCHAR", f"Unique product identifier {ID}.", primary_key=True),
+                Column("product_category_name", "VARCHAR", "Category name in Portuguese snake_case. Null for "
+                       "about 2% of products.", reference=("category_translation", "product_category_name")),
+                Column("product_name_length", "INTEGER", "Number of characters in the product name."),
+                Column("product_description_length", "INTEGER", "Number of characters in the product description."),
+                Column("product_photos_qty", "INTEGER", "Number of published product photos."),
+                Column("product_weight_g", "INTEGER", "Weight in grams."),
+                Column("product_length_cm", "INTEGER", "Length in centimetres."),
+                Column("product_height_cm", "INTEGER", "Height in centimetres."),
+                Column("product_width_cm", "INTEGER", "Width in centimetres."),
+            ],
+            renames={
+                "product_name_length": "product_name_lenght",
+                "product_description_length": "product_description_lenght",
+            },
+        ),
+        "category_translation": Table(
+            "product_category_name_translation.csv",
+            "Maps Portuguese product category names to English. Two categories (pc_gamer and "
+            "portateis_cozinha_e_preparadores_de_alimentos) have no translation, so LEFT JOIN and fall back "
+            "to the Portuguese name.",
+            [
+                Column("product_category_name", "VARCHAR", "Category name in Portuguese.", primary_key=True),
+                Column("product_category_name_english", "VARCHAR", "Category name in English snake_case."),
+            ],
+        ),
+        "customers": Table(
+            "olist_customers_dataset.csv",
+            "Customer location for each order. customer_id is unique per order; customer_unique_id identifies "
+            "the person, so repeat customers have several customer_id values.",
+            [
+                Column("customer_id", "VARCHAR", "Order-level customer key, joins to orders.customer_id.",
+                       primary_key=True),
+                Column("customer_unique_id", "VARCHAR", "Identifier of the person. Count distinct values to "
+                       "count customers."),
+                Column("customer_zip_code_prefix", "VARCHAR", "First five digits of the customer's postal code.",
+                       reference=("geolocation", "zip_code_prefix")),
+                Column("customer_city", "VARCHAR", "Customer city in lowercase Portuguese without accents."),
+                Column("customer_state", "VARCHAR", "Two-letter Brazilian state code, for example SP, RJ or MG."),
+            ],
+        ),
+        "sellers": Table(
+            "olist_sellers_dataset.csv",
+            "Sellers who fulfilled orders on Olist and their location. seller_id also appears in the marketing "
+            "funnel's closed deals.",
+            [
+                Column("seller_id", "VARCHAR", f"Unique seller identifier {ID}.", primary_key=True),
+                Column("seller_zip_code_prefix", "VARCHAR", "First five digits of the seller's postal code.",
+                       reference=("geolocation", "zip_code_prefix")),
+                Column("seller_city", "VARCHAR", "Seller city in lowercase Portuguese."),
+                Column("seller_state", "VARCHAR", "Two-letter Brazilian state code."),
+            ],
+        ),
+        "geolocation": Table(
+            "olist_geolocation_dataset.csv",
+            "Approximate location of each Brazilian postal code prefix, one row per prefix: the average of all "
+            "points recorded for it and its most common city and state.",
+            [
+                Column("zip_code_prefix", "VARCHAR", "First five digits of a postal code.", primary_key=True),
+                Column("latitude", "DOUBLE", "Average latitude."),
+                Column("longitude", "DOUBLE", "Average longitude."),
+                Column("city", "VARCHAR", "Most common city name for the prefix."),
+                Column("state", "VARCHAR", "Two-letter Brazilian state code."),
+            ],
+            # The raw file has ~1M points with many per prefix; joining it directly multiplies rows.
+            select="""
+                SELECT geolocation_zip_code_prefix AS zip_code_prefix,
+                       avg(CAST(geolocation_lat AS DOUBLE)) AS latitude,
+                       avg(CAST(geolocation_lng AS DOUBLE)) AS longitude,
+                       mode(geolocation_city) AS city,
+                       mode(geolocation_state) AS state
+                FROM src GROUP BY geolocation_zip_code_prefix
+            """,
+        ),
+    },
+    "marketing": {
+        "marketing_qualified_leads": Table(
+            "olist_marketing_qualified_leads_dataset.csv",
+            "Marketing-qualified leads (MQLs): businesses that asked to sell on Olist through a landing page "
+            "between Jun 2017 and May 2018. A lead converted if it has a row in closed_deals.",
+            [
+                Column("mql_id", "VARCHAR", f"Unique lead identifier {ID}.", primary_key=True),
+                Column("first_contact_date", "DATE", "Date the lead first signed up on a landing page."),
+                Column("landing_page_id", "VARCHAR", "Landing page where the lead signed up."),
+                Column("origin", "VARCHAR", "Acquisition channel, for example organic_search, paid_search, "
+                       "social, direct_traffic, email, referral, display, or unknown when the channel was not tracked."),
+            ],
+            cleanups={"origin": "coalesce(origin, 'unknown')"},  # 60 leads have no origin recorded
+        ),
+        "closed_deals": Table(
+            "olist_closed_deals_dataset.csv",
+            "Leads that a sales representative converted into Olist sellers, with the profile captured "
+            "during the sale (Dec 2017 to Nov 2018). Sales cycle in days is date_diff('day', first_contact_date, won_date). Profile "
+            "fields other than business_segment, lead_type and business_type are mostly null.",
+            [
+                Column("mql_id", "VARCHAR", "Lead that was won.", primary_key=True,
+                       reference=("marketing_qualified_leads", "mql_id")),
+                Column("seller_id", "VARCHAR", "Seller account created for the won lead. Joins to the commerce "
+                       "sellers and order_items tables; about 45% of these sellers made a sale there.",
+                       reference=("sellers", "seller_id")),
+                Column("sdr_id", "VARCHAR", "Sales development representative who qualified the lead."),
+                Column("sr_id", "VARCHAR", "Sales representative who closed the deal."),
+                Column("won_date", "TIMESTAMP", "When the deal was closed."),
+                Column("business_segment", "VARCHAR", "Seller's business segment in English, for example "
+                       "home_decor, health_beauty or car_accessories."),
+                Column("lead_type", "VARCHAR", "Lead type, for example online_medium, online_big, industry, "
+                       "offline or online_beginner."),
+                Column("lead_behaviour_profile", "VARCHAR", "DISC behaviour profile: cat (steadiness), eagle "
+                       "(dominance), wolf (conscientiousness), shark (influence), or a combination."),
+                Column("has_company", "BOOLEAN", "Whether the lead has a registered company."),
+                Column("has_gtin", "BOOLEAN", "Whether the lead's products have GTIN barcodes."),
+                Column("average_stock", "VARCHAR", "Declared average stock range, for example 5-20 or 50-200."),
+                Column("business_type", "VARCHAR", "reseller, manufacturer or other."),
+                Column("declared_product_catalog_size", "DOUBLE", "Number of products the lead declared."),
+                Column("declared_monthly_revenue", "DOUBLE", f"Monthly revenue the lead declared {BRL}. 0 usually "
+                       "means not declared."),
+            ],
+        ),
+    },
+}
+
+AGENTS = {
+    "commerce": (
+        "Olist Brazilian e-commerce marketplace, about 100k orders from Sep 2016 to Oct 2018: orders and "
+        "delivery timestamps, order items with prices and freight in BRL, payments, customer review scores "
+        "and Portuguese review text, products and categories (Portuguese with English translations), "
+        "customers, sellers and their Brazilian cities and states."
+    ),
+    "marketing": (
+        "Olist seller acquisition funnel: about 8k marketing-qualified leads with "
+        "signup date (Jun 2017 to May 2018), landing page and acquisition channel, and 842 closed deals with sales reps, won date "
+        "(Dec 2017 to Nov 2018), business segment, lead type and declared revenue. Closed deals carry the seller_id the seller "
+        "uses in the commerce data."
+    ),
+}
+
+
+# ============================================================
+# Download
+# ============================================================
+def kaggle_auth() -> tuple[str, str]:
+    if os.environ.get("KAGGLE_USERNAME") and os.environ.get("KAGGLE_KEY"):
+        return os.environ["KAGGLE_USERNAME"], os.environ["KAGGLE_KEY"]
+    path = Path(os.environ.get("KAGGLE_CONFIG_DIR", Path.home() / ".kaggle")) / "kaggle.json"
+    if not path.exists():
+        raise RuntimeError(
+            "Kaggle credentials not found. Set KAGGLE_USERNAME and KAGGLE_KEY in local/.env, create "
+            f"{path}, or download the CSVs yourself and pass --source."
+        )
+    creds = json.loads(path.read_text())
+    return creds["username"], creds["key"]
+
+
+def download(target: Path) -> None:
+    auth = kaggle_auth()
+    target.mkdir(parents=True, exist_ok=True)
+    for dataset, files in KAGGLE_DATASETS.items():
+        if all((target / name).exists() for name in files):
+            continue
+        print(f"Downloading {dataset} from Kaggle...")
+        with TemporaryDirectory() as temp_dir:
+            archive = Path(temp_dir) / "dataset.zip"
+            with requests.get(
+                f"https://www.kaggle.com/api/v1/datasets/download/{dataset}", auth=auth, stream=True, timeout=60
+            ) as response:
+                response.raise_for_status()
+                with open(archive, "wb") as f:
+                    for chunk in response.iter_content(chunk_size=1 << 20):
+                        f.write(chunk)
+            with zipfile.ZipFile(archive) as zf:
+                # Extract only the expected files by name; ignore anything else in the archive.
+                for name in files:
+                    (target / name).write_bytes(zf.read(name))
+
+
+# ============================================================
+# Load
+# ============================================================
+def table_sql(table: Table, csv_path: Path) -> str:
+    src = f"read_csv('{csv_path}', header=true, all_varchar=true)"
+    if table.select:
+        return f"WITH src AS (SELECT * FROM {src}) {table.select}"
+    renames, cleanups = table.renames or {}, table.cleanups or {}
+
+    def source(col: Column) -> str:
+        return cleanups.get(col.name) or f'"{renames.get(col.name, col.name)}"'
+
+    exprs = ", ".join(f'CAST({source(col)} AS {col.type}) AS "{col.name}"' for col in table.columns)
+    return f"SELECT {exprs} FROM {src}"
+
+
+def column_profile(conn: duckdb.DuckDBPyConnection, table: str, column: str) -> tuple[list[str], bool]:
+    """Five most frequent values (trimmed for long text) and whether the column has nulls."""
+    examples = conn.execute(f"""
+        SELECT left(CAST("{column}" AS VARCHAR), 80) FROM {fq(table)}
+        WHERE "{column}" IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 5
+    """).fetchall()
+    has_nulls = conn.execute(f'SELECT count(*) > count("{column}") FROM {fq(table)}').fetchone()[0]
+    return [row[0] for row in examples], bool(has_nulls)
+
+
+def build(source: Path = RAW_DIR, *, with_embeddings: bool = False) -> None:
+    install()
+    source = source.resolve()
+    if source == RAW_DIR.resolve():
+        download(source)
+    missing = [name for files in KAGGLE_DATASETS.values() for name in files if not (source / name).exists()]
+    if missing:
+        raise FileNotFoundError(f"Missing CSVs in {source}: {', '.join(missing)}")
+
+    embeddings = LocalEmbeddings() if with_embeddings else None
+    with staged_database() as conn:
+        for agent, tables in TABLES.items():
+            entries = []
+            for name, table in tables.items():
+                conn.execute(f"CREATE TABLE {fq(name)} AS {table_sql(table, source / table.csv)}")
+                count = conn.execute(f"SELECT count(*) FROM {fq(name)}").fetchone()[0]
+                print(f"  {agent}.{name}: {count:,} rows")
+                for col in table.columns:
+                    examples, nullable = column_profile(conn, name, col.name)
+                    entries.append(IndexEntry(name, table.description, col, examples, nullable))
+            write_index(conn, agent, entries, embeddings)
+        write_agents(conn, AGENTS)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--source", type=Path, default=RAW_DIR,
+                        help=f"Directory holding the 11 Olist CSVs (default: {RAW_DIR}, downloaded if missing).")
+    parser.add_argument("--with-embeddings", action="store_true", help="Build vectors for optional schema retrieval.")
+    args = parser.parse_args()
+    build(args.source, with_embeddings=args.with_embeddings)
