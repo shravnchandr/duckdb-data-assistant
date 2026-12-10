@@ -60,7 +60,7 @@ def router_step(global_state: dict[str, Any]) -> DataAssistantState:
 
         global_state_obj.token_usage.router_step_token_usage = usage
 
-    except Exception as e:
+    except Exception:
         logger.exception("[RouterStep] LLM invocation failed")
         global_state_obj.revised_query = global_state_obj.user_query
         global_state_obj.direct_answer_content = None

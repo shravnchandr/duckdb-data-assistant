@@ -3,7 +3,6 @@ Docstring for projects.endpoint.data_assistant.chains.synthesize.chain
 """
 
 import copy
-from typing import Any
 
 from endpoint.data_assistant.chains.synthesize.util import (
     post_process_answer,

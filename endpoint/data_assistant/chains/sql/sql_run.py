@@ -83,7 +83,7 @@ class SQLRepairManager:
             fetched = self.cursor.fetchall()
         else:
             fetched, self.truncated = self.cursor.fetch_limited(self.max_rows)
-        rows = [dict(zip(columns, map(_plain_number, row))) for row in fetched]
+        rows = [dict(zip(columns, map(_plain_number, row), strict=True)) for row in fetched]
         logger.info(
             f"[SQLExecute] success | agent={self.agent_name} | rows={len(rows)} | truncated={self.truncated}"
         )
