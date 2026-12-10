@@ -40,32 +40,20 @@ def _link_replacer(match):
     return match.group(0)
 
 
+# Link types in order of priority: existing <a> tags (left as they are), Markdown links [text](url), raw URLs.
+_LINK_PATTERN = re.compile(
+    r"(<a\s[^>]*>.*?</a>)"
+    r"|"
+    r"(\[(?P<text>.*?)\]\((?P<md_url>https?://[^\s)]+)\))"
+    r"|"
+    r'(?P<raw_url>https?://[^\s<>"]+)',
+    re.IGNORECASE,
+)
+
+
 def post_process_link_in_answer(markdown: str) -> str:
-    """
-    Converts both markdown-style links and raw URLs in a string to HTML <a> tags,
-    ensuring they open in a new tab. It intelligently ignores URLs that are
-    already part of an existing <a> tag.
-
-    Args:
-        markdown (str): The input string with markdown, raw links, and/or HTML.
-
-    Returns:
-        str: The processed string with all links converted to HTML.
-    """
-    # This pattern finds different link types in order of priority:
-    # 1. Existing <a> tags (which we will ignore and leave as is).
-    # 2. Markdown links like [text](url).
-    # 3. Raw http/https URLs that are not part of the above.
-    pattern = re.compile(
-        r"(<a\s[^>]*>.*?</a>)"  # Group 1: Existing <a> tags to ignore
-        r"|"
-        r"(\[(?P<text>.*?)\]\((?P<md_url>https?://[^\s)]+)\))"  # Group 2 & named groups: Markdown links
-        r"|"
-        r'(?P<raw_url>https?://[^\s<>"]+)',  # Named group: Raw URLs
-        re.IGNORECASE,
-    )
-
-    return pattern.sub(_link_replacer, markdown)
+    """Convert Markdown links and raw http(s) URLs to <a> tags, leaving existing <a> tags as they are."""
+    return _LINK_PATTERN.sub(_link_replacer, markdown)
 
 
 # A list marker glued to its text: "*item", "-item" or "1.Item". The text must start with a letter, so bold
@@ -95,20 +83,29 @@ def _normalize_list_marker(line: str) -> str:
     return line
 
 
+def _format_text(text: str) -> str:
+    """Convert links, and __bold__ in the text between them, so bold never rewrites a URL."""
+    out, position = [], 0
+    for match in _LINK_PATTERN.finditer(text):
+        out.append(_UNDERSCORE_BOLD.sub(r"**\1**", text[position : match.start()]))
+        out.append(_link_replacer(match))
+        position = match.end()
+    out.append(_UNDERSCORE_BOLD.sub(r"**\1**", text[position:]))
+    return "".join(out)
+
+
 def _normalize_line(line: str) -> str:
     line = _normalize_list_marker(line)
-    # Convert __bold__ outside inline code spans.
+    # Inline code spans are left exactly as written; links and bold are converted only outside them.
     parts = _INLINE_CODE.split(line)
-    return "".join(
-        part if i % 2 else _UNDERSCORE_BOLD.sub(r"**\1**", part) for i, part in enumerate(parts)
-    )
+    return "".join(part if i % 2 else _format_text(part) for i, part in enumerate(parts))
 
 
 def post_process_answer(answer: str) -> str:
-    """Normalize list markers and bold in the model's Markdown, leaving code blocks untouched."""
+    """Normalize list markers, bold and links in the model's Markdown, leaving code blocks untouched."""
     processed_lines = []
     in_code_block = False
-    for line in post_process_link_in_answer(markdown=answer).split("\n"):
+    for line in answer.split("\n"):
         if _FENCE_LINE.match(line):
             in_code_block = not in_code_block
             processed_lines.append(line)

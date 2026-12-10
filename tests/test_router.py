@@ -107,3 +107,11 @@ def test_model_failure_is_reported_instead_of_no_data(fake_llm, monkeypatch):
     assert state.agents_to_use == []
     assert "language model call failed (RuntimeError)" in state.direct_answer_content["response"]
     assert "401" not in state.direct_answer_content["response"]
+
+
+def test_agent_names_match_case_insensitively_and_keep_their_registered_name(fake_llm, monkeypatch):
+    monkeypatch.setattr(router_chain, "get_agent_descriptions", lambda agents: "")
+    fake_llm(decision(agents_to_use=["commerce", "MARKETING"]))
+    state = router_chain.router_step({"user_query": "q", "conversation_history": [], "llm": "m",
+                                      "available_agents": ["Commerce", "Marketing"]})
+    assert state.agents_to_use == ["Commerce", "Marketing"]

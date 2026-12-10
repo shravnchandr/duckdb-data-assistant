@@ -32,6 +32,9 @@ console = Console()
 # ============================================================
 # Pipeline loading + instrumentation
 # ============================================================
+_instrumented = False
+
+
 def load_pipeline(retrieval: str | None = None, top_k: int | None = None):
     from endpoint.data_assistant import llm_chain
     from endpoint.data_assistant.chains.sql import chain as sql_chain
@@ -43,9 +46,13 @@ def load_pipeline(retrieval: str | None = None, top_k: int | None = None):
         schema_retrieval_config["mode"] = retrieval
     if top_k:
         schema_retrieval_config["top_k"] = top_k
-    _trace_llm_calls(llm_service)
-    _tag_sql_agent_threads(sql_chain)
-    _trace_schema_context(sql_run)
+    global _instrumented
+    if not _instrumented:
+        # Wrap once per process; wrapping again would record every event twice.
+        _trace_llm_calls(llm_service)
+        _tag_sql_agent_threads(sql_chain)
+        _trace_schema_context(sql_run)
+        _instrumented = True
     return llm_chain.DataAssistant().get_full_chain()
 
 

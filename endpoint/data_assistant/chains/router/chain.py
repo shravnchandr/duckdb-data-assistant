@@ -103,19 +103,21 @@ DIRECT_ANSWER_PATHS = ("general_chat", "history_chat")
 def _normalize_agents(raw_agents: Any, available_agents: list[str]) -> tuple[list[str], list[str]]:
     """Split the router's agent list into known data agents and direct-answer paths.
 
-    Drops non-strings, duplicates and names that are neither, preserving order.
+    Names match case-insensitively and come back as registered. Drops non-strings, duplicates and names that are
+    neither, preserving order.
     """
+    registered = {agent.lower(): agent for agent in available_agents}
     data_agents: list[str] = []
     direct_paths: list[str] = []
     for agent in raw_agents if isinstance(raw_agents, list) else []:
         if not isinstance(agent, str):
             continue
         name = agent.strip().lower()
-        if name in available_agents and name not in data_agents:
-            data_agents.append(name)
+        if name in registered and registered[name] not in data_agents:
+            data_agents.append(registered[name])
         elif name in DIRECT_ANSWER_PATHS and name not in direct_paths:
             direct_paths.append(name)
-        elif name not in data_agents and name not in direct_paths:
+        elif name not in registered and name not in direct_paths:
             logger.warning(f"[RouterStep] unknown_agent_dropped | agent={agent!r} | available={available_agents}")
     return data_agents, direct_paths
 

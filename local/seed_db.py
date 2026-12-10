@@ -340,14 +340,24 @@ def table_sql(table: Table, csv_path: Path) -> str:
     return f"SELECT {exprs} FROM {src}"
 
 
-def column_profile(conn: duckdb.DuckDBPyConnection, table: str, column: str) -> tuple[list[str], bool]:
-    """Five most frequent values (trimmed for long text) and whether the column has nulls."""
-    examples = conn.execute(f"""
-        SELECT left(CAST("{column}" AS VARCHAR), 80) FROM {fq(table)}
-        WHERE "{column}" IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 5
-    """).fetchall()
-    has_nulls = conn.execute(f'SELECT count(*) > count("{column}") FROM {fq(table)}').fetchone()[0]
-    return [row[0] for row in examples], bool(has_nulls)
+def table_profile(
+    conn: duckdb.DuckDBPyConnection, table: str, columns: list[str]
+) -> tuple[int, dict[str, tuple[list[str], bool]]]:
+    """Row count, and per column its five most frequent values (trimmed for long text) and whether it has nulls.
+
+    Row and null counts come from one scan of the table; the examples need one grouped scan per column.
+    """
+    non_null_counts = ", ".join('count("' + column + '")' for column in columns)
+    counts = conn.execute(f"SELECT count(*), {non_null_counts} FROM {fq(table)}").fetchone()
+    row_count, non_null = counts[0], counts[1:]
+    profile = {}
+    for column, filled in zip(columns, non_null, strict=True):
+        examples = conn.execute(f"""
+            SELECT left(CAST("{column}" AS VARCHAR), 80) FROM {fq(table)}
+            WHERE "{column}" IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 5
+        """).fetchall()
+        profile[column] = ([row[0] for row in examples], filled < row_count)
+    return row_count, profile
 
 
 def build(source: Path = RAW_DIR, *, with_embeddings: bool = False) -> None:
@@ -365,10 +375,10 @@ def build(source: Path = RAW_DIR, *, with_embeddings: bool = False) -> None:
             entries = []
             for name, table in tables.items():
                 conn.execute(f"CREATE TABLE {fq(name)} AS {table_sql(table, source / table.csv)}")
-                count = conn.execute(f"SELECT count(*) FROM {fq(name)}").fetchone()[0]
+                count, profile = table_profile(conn, name, [col.name for col in table.columns])
                 print(f"  {agent}.{name}: {count:,} rows")
                 for col in table.columns:
-                    examples, nullable = column_profile(conn, name, col.name)
+                    examples, nullable = profile[col.name]
                     entries.append(IndexEntry(name, table.description, col, examples, nullable))
             write_index(conn, agent, entries, embeddings)
         write_agents(conn, AGENTS)

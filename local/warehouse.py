@@ -147,6 +147,10 @@ class LocalVectorIndex:
         where, filter_params = [], []
         for column, value in (kwargs.get("filters") or {}).items():
             values = list(value) if isinstance(value, (list, tuple)) else [value]
+            if not values:
+                # An empty list matches nothing; "IN ()" would be a syntax error.
+                where.append("FALSE")
+                continue
             where.append(f"{column} IN ({', '.join('?' for _ in values)})")
             filter_params += values
         where_sql = f" WHERE {' AND '.join(where)}" if where else ""
