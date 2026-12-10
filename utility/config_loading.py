@@ -1,3 +1,4 @@
+import copy
 from collections.abc import Mapping
 
 import yaml
@@ -9,8 +10,8 @@ def deep_merge(base_dict: dict, custom_dict: dict) -> dict:
     overwrite keys in base_dict. If a key in both is a dictionary,
     it recursively merges them.
     """
-    # Start with a copy of the base dictionary
-    merged = base_dict.copy()
+    # Deep copies, so changing the merged config never changes either input.
+    merged = copy.deepcopy(dict(base_dict))
 
     for key, value in custom_dict.items():
         # If the key exists in the merged dict and both values are dictionaries,
@@ -19,7 +20,7 @@ def deep_merge(base_dict: dict, custom_dict: dict) -> dict:
             merged[key] = deep_merge(merged[key], value)  # type:ignore
         # Otherwise, just overwrite or add the key/value from the custom dict.
         else:
-            merged[key] = value
+            merged[key] = copy.deepcopy(value)
 
     return merged
 

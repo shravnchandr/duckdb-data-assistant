@@ -216,16 +216,17 @@ def print_summary(content: dict[str, Any], usage: dict[str, Any]) -> None:
         shown = ", first 15" if len(rows) > 15 else ""
         table = Table(title=f"final_table_data ({len(rows)} rows{shown})")
         for col in columns:
-            table.add_column(str(col), overflow="fold")
+            table.add_column(escape(str(col)), overflow="fold")
         for row in rows[:15]:
-            table.add_row(*(_links_to_text(str(row.get(c, ""))) for c in columns))
+            # Text(), not str: data such as review text can contain [brackets] that Rich would read as markup.
+            table.add_row(*(Text(_links_to_text(str(row.get(c, "")))) for c in columns))
         console.print(table)
 
     chart = content.get("final_chart_data") or {}
     if chart:
         traces = chart.get("data") or []
-        console.print(f"final_chart_data: {len(traces)} series, type={traces[0].get('type') if traces else None}, "
-                      f"title={chart.get('layout', {}).get('title')!r}")
+        console.print(Text(f"final_chart_data: {len(traces)} series, type={traces[0].get('type') if traces else None}, "
+                           f"title={chart.get('layout', {}).get('title')!r}"))
     console.print(f"[dim]total tokens: {_sum_tokens(usage):,}  |  full log: {LOG_FILE}[/]")
 
 
@@ -296,13 +297,16 @@ def main() -> None:
 
     LOG_FILE.parent.mkdir(exist_ok=True)
     logger.remove()
-    logger.add(LOG_FILE, level="DEBUG")
+    logger.add(LOG_FILE, level="DEBUG", rotation="10 MB", retention=3)
     if args.verbose:
         logger.add(sys.stderr, level="INFO")
 
     if not warehouse.db_path().exists():
         console.print("[yellow]Local database not found, seeding it now...[/]")
-        seed_db.build(with_embeddings=args.retrieval == "vector")
+        from endpoint.data_assistant.config import schema_retrieval_config
+
+        retrieval_mode = args.retrieval or schema_retrieval_config.get("mode", "full")
+        seed_db.build(with_embeddings=retrieval_mode == "vector")
 
     chain = load_pipeline(args.retrieval, args.top_k)
     trace.subscribe(make_printer(args.show_prompts))

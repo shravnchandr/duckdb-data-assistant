@@ -25,12 +25,15 @@ def record(kind: str, **data: Any) -> None:
     event = {"kind": kind, "agent": current_agent.get(), **data}
     with _lock:
         _events.append(event)
-        for listener in _listeners:
-            listener(event)
+        listeners = list(_listeners)
+    # Call listeners outside the lock: they print, and one that calls events() would otherwise deadlock.
+    for listener in listeners:
+        listener(event)
 
 
 def subscribe(listener: Callable[[dict[str, Any]], None]) -> None:
-    _listeners.append(listener)
+    with _lock:
+        _listeners.append(listener)
 
 
 def events() -> list[dict[str, Any]]:
