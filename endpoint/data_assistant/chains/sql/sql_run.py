@@ -201,6 +201,8 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
                 f"No collection mapping found for agent: {unknown}. Available agent names: {list(registry)}"
             )
         collections = [registry[registered[name.lower()]][0] for name in names]
+        # Report the registered spelling, whatever casing the caller used.
+        agent_name = COMBINED_AGENT_SEPARATOR.join(registered[name.lower()] for name in names)
         connection, cursor = get_db_cursor()
 
         logger.debug(
