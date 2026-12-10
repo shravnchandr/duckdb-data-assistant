@@ -1,0 +1,11 @@
+sql_catalog:
+  catalog_name: validation_catalog
+  schema_name: data_assistant
+
+sql_application_config:
+  max_sql_retries: 2
+  max_rows_for_synthesis: 100
+
+schema_retrieval:
+  mode: full
+  top_k: 25
