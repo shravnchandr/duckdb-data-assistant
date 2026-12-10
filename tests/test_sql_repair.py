@@ -1,0 +1,78 @@
+"""SQL execution, repair and error reporting (audit #2 and #9)."""
+
+from endpoint.data_assistant.chains.sql.chain import _aggregate_result
+from endpoint.data_assistant.chains.sql.sql_run import SQLRepairManager
+from endpoint.data_assistant.chains.synthesize.util import postprocess_convert_sql_output_to_table
+from endpoint.data_assistant.schema import DataAssistantState
+
+GOOD_SQL = "SELECT order_id, price FROM orders ORDER BY order_id"
+
+
+def run(cursor, sql, max_retries, context=None):
+    return SQLRepairManager(sql, cursor, "commerce", "test-model", max_retries, context).execute()
+
+
+def test_success_returns_rows_and_no_error(duckdb_cursor, fake_llm):
+    llm = fake_llm()
+    rows, sql, error = run(duckdb_cursor, GOOD_SQL, max_retries=2)
+    assert rows == [{"order_id": 1, "price": 10.5}, {"order_id": 2, "price": 20.0}]
+    assert (sql, error) == (GOOD_SQL, None)
+    assert llm.calls == []
+
+
+def test_no_retries_reports_the_actual_error(duckdb_cursor, fake_llm):
+    fake_llm()
+    rows, _, error = run(duckdb_cursor, "SELECT missing FROM orders", max_retries=0)
+    assert rows == []
+    assert error is not None and "missing" in error
+
+
+def test_reports_the_last_error_with_the_last_sql(duckdb_cursor, fake_llm):
+    fake_llm("SELECT second_bad FROM orders", "```sql\nSELECT third_bad FROM orders\n```")
+    rows, sql, error = run(duckdb_cursor, "SELECT first_bad FROM orders", max_retries=2)
+    assert rows == []
+    assert sql == "SELECT third_bad FROM orders"
+    assert "third_bad" in error
+
+
+def test_repair_gets_question_schema_and_plan_and_recovers(duckdb_cursor, fake_llm):
+    llm = fake_llm(f"```sql\n{GOOD_SQL}\n```")
+    context = {"question": "Q", "schema_context": "S", "query_plan": "P"}
+    rows, sql, error = run(duckdb_cursor, "SELECT nope FROM orders", max_retries=2, context=context)
+    assert error is None and sql == GOOD_SQL and len(rows) == 2
+    call = llm.calls[0]
+    assert (call["question"], call["schema_context"], call["query_plan"]) == ("Q", "S", "P")
+    assert "nope" in call["error_message"]
+
+
+def test_failed_repair_call_stops_retrying_and_keeps_the_sql_error(duckdb_cursor, fake_llm):
+    fake_llm(RuntimeError("model unavailable"))
+    rows, sql, error = run(duckdb_cursor, "SELECT nope FROM orders", max_retries=2)
+    assert rows == [] and sql == "SELECT nope FROM orders"
+    assert "nope" in error and "model unavailable" in error
+
+
+def _agent_result(agent, rows, error=None):
+    usage = {"sql_instruction_token_usage": {}, "sql_gen_token_usage": {}, "sql_error_token_usage": []}
+    return {"agent_name": agent, "error": error, "final_sql": "SELECT 1", "result_data": rows,
+            "instruction": "plan", "token_usage": usage}
+
+
+def test_a_column_named_error_is_a_normal_result():
+    state = DataAssistantState(user_query="q", conversation_history=[], llm="m")
+    rows = [{"metric": "rmse", "error": 0.25}]
+    _aggregate_result(state, [_agent_result("commerce", rows)], max_rows=100)
+
+    assert state.sql_results_map["commerce"] == rows
+    assert state.sql_errors_map == {}
+    assert postprocess_convert_sql_output_to_table([rows])["data"] == rows
+
+
+def test_failures_go_to_the_errors_map_not_the_rows():
+    state = DataAssistantState(user_query="q", conversation_history=[], llm="m")
+    _aggregate_result(state, [_agent_result("commerce", [], error="Binder Error")], max_rows=100)
+
+    assert state.sql_results_map["commerce"] == []
+    assert state.sql_errors_map == {"commerce": "Binder Error"}
+    assert "Error: Binder Error" in state.formatted_context
+    assert postprocess_convert_sql_output_to_table([[]]) == {"columns": [], "data": []}

@@ -129,17 +129,6 @@ def post_process_table(table_object: Dict) -> Dict:
     return table_object
 
 
-def is_sql_error_result(data_list: List[Any]) -> bool:
-    """Checks if the list represents a SQL execution error."""
-    # Check if the list is non-empty and the first dictionary contains the 'error' key
-    # Also handle cases where data_list might be a string (some error handlers return strings)
-    if not data_list:
-        return False
-    if isinstance(data_list, list) and len(data_list) > 0 and isinstance(data_list[0], dict):
-        return "error" in data_list[0]
-    return False
-
-
 def standardize_and_combine_sql_result(all_result_lists: List[List[Dict]]) -> Dict:
     """
     Combines N lists of data, unifying columns and filling missing data with None.
@@ -196,10 +185,9 @@ def postprocess_convert_sql_output_to_table(validation_data_list: List[List[Dict
     ]
     valid_data_lists = []
 
-    # 1. Filter out errors and empty results
+    # 1. Skip empty results; failed agents have no rows (their errors are in sql_errors_map)
     for result in validation_data_list:
-        # Check if it is a list, not empty, and NOT an error
-        if isinstance(result, list) and result and not is_sql_error_result(result):
+        if isinstance(result, list) and result:
             valid_data_lists.append(result)
 
     # 2. Case: No valid data found

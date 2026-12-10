@@ -50,7 +50,9 @@ def _aggregate_result(
             )
 
         else:
-            global_state.sql_results_map[agent_name] = [{"error": error}]
+            # Errors are kept apart from rows, so a result column named "error" is never mistaken for one.
+            global_state.sql_results_map[agent_name] = []
+            global_state.sql_errors_map[agent_name] = error
             global_state.formatted_context += (
                 f"=== DATA SOURCE: {agent_name.upper()} ===\nError: {error}\n\n"
             )
