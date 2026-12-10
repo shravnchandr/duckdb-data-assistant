@@ -2,8 +2,8 @@
 Docstring for projects.endpoint.data_assistant.chains.synthesize.chain
 """
 
-import json
-from typing import Any, cast
+import copy
+from typing import Any
 
 from endpoint.data_assistant.chains.synthesize.util import (
     post_process_answer,
@@ -16,6 +16,7 @@ from endpoint.data_assistant.prompts import (
     SYNTHESIZE_FINAL_ANSWER_PROMPT_TEMPLATE,
 )
 from endpoint.data_assistant.schema import DataAssistantState
+from endpoint.data_assistant.utility.llm_output import extract_json_object
 from langchain_core.runnables import Runnable, RunnableLambda
 from loguru import logger
 
@@ -62,10 +63,9 @@ def synthesize_step(global_state: DataAssistantState) -> dict:
                 agent_results=context,
             )
         except Exception as e:
-            logger.warning(
-                f"Warning: The reuskt from the sql processing might be to long, error: {str(e)}"
-            )
-            response_str = "The agent results are quite long, I can't synthesize them."
+            # Any failure lands here (auth, network, rate limit, context length), so don't guess the cause.
+            logger.warning(f"[Synthesize] llm_call_failed | error={e!r}")
+            response_str = "I couldn't write an answer because the language model call failed. The query results are shown below."
             global_state.token_usage.synthesize_token_usage = {}
 
             logger.warning(
@@ -92,7 +92,7 @@ def synthesize_step(global_state: DataAssistantState) -> dict:
             logger.warning(
                 f"[Synthesize] completed | "
                 f"response_len={len(response_str)} | "
-                f"table_rows={len(final_table) if final_table else 0} | "
+                f"table_rows={len((final_table or {}).get('data') or [])} | "
                 f"chart_present=False"
             )
 
@@ -108,16 +108,17 @@ def synthesize_step(global_state: DataAssistantState) -> dict:
         global_state.token_usage.synthesize_token_usage = usage_dict
 
         try:
-            # Clean and parse JSON
-            clean_json = response_str.replace("```json", "").replace("```", "").strip()
-            raw_response_json = json.loads(clean_json)
+            raw_response_json = extract_json_object(response_str)
             logger.debug("[Synthesize] json_parse_success")
-        except Exception as e:
+        except ValueError as e:
             logger.warning(f"[Synthesize] json_parse_failure | error={str(e)}")
             raw_response_json = {"response": response_str, "chart": {}}
 
-    response_text = cast(str, raw_response_json.get("response", ""))
-    chart_data = cast(dict, raw_response_json.get("chart", {}))
+    # Explicit nulls or wrong types from the model become empty values.
+    response_text = raw_response_json.get("response")
+    response_text = response_text if isinstance(response_text, str) else ""
+    chart_data = raw_response_json.get("chart")
+    chart_data = chart_data if isinstance(chart_data, dict) else {}
 
     all_results_list = list(global_state.sql_results_map.values())
     logger.debug(f"[Synthesize] post_processing | " f"sql_result_sets={len(all_results_list)}")
@@ -128,8 +129,10 @@ def synthesize_step(global_state: DataAssistantState) -> dict:
     final_chart = {}
 
     if is_direct_answer:
-        table_data = raw_response_json.get("table", {})
-        final_chart = raw_response_json.get("chart", {})
+        # Copy, so post-processing doesn't modify the router's direct_answer_content in place.
+        table = raw_response_json.get("table")
+        table_data = copy.deepcopy(table) if isinstance(table, dict) else {}
+        final_chart = chart_data
     else:
         try:
             table_data = postprocess_convert_sql_output_to_table(all_results_list)
@@ -158,7 +161,7 @@ def synthesize_step(global_state: DataAssistantState) -> dict:
     logger.info(
         f"[Synthesize] completed | "
         f"response_len={len(final_response)} | "
-        f"table_rows={len(final_table) if final_table else 0} | "
+        f"table_rows={len((final_table or {}).get('data') or [])} | "
         f"chart_present={bool(final_chart)}"
     )
 

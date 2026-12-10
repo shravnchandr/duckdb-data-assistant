@@ -223,25 +223,35 @@ def postprocess_streaming_retrive_information(raw_retrieved_info: dict):
 
 
 # ===============POSTPROCESS ANSWER CHART===============
+# Plotly.js has no "line" trace type; a line chart is a scatter trace drawn with lines.
+_PLOTLY_TRACE_STYLE = {"line": {"type": "scatter", "mode": "lines"}, "bar": {"type": "bar"}}
+
+
 def post_process_chart(chart: Dict) -> Dict:
-    if not chart or not chart.get("data"):
+    """Convert the model's chart into Plotly {"layout", "data"}, or {} when there is nothing to plot."""
+    if not isinstance(chart, dict):
+        return {}
+    series_list = chart.get("data")
+    if isinstance(series_list, dict):  # a single series returned as an object instead of a list
+        series_list = [series_list]
+    if not isinstance(series_list, list):
         return {}
 
+    style = _PLOTLY_TRACE_STYLE.get(str(chart.get("type", "")).lower(), {"type": chart.get("type")})
+    data_traces: List[Dict[str, Any]] = []
+    for series in series_list:
+        if not isinstance(series, dict):
+            continue
+        x, y = series.get("x-axis"), series.get("y-axis")
+        if not isinstance(x, list) or not isinstance(y, list) or not x or not y:
+            continue
+        data_traces.append({"x": x, "y": y, "name": series.get("label"), **style})
+
+    if not data_traces:
+        return {}
     layout = {
         "title": chart.get("title_chart", ""),
         "xaxis": {"title": chart.get("xAxisLabel", "")},
         "yaxis": {"title": chart.get("yAxisLabel", "")},
     }
-    chart_type = chart.get("type")
-    data_traces: List[Dict[str, Any]] = []
-    chart_data_series = chart.get("data", {})
-    for series_data in chart_data_series:
-        if isinstance(series_data, dict):
-            trace = {
-                "x": series_data.get("x-axis"),
-                "y": series_data.get("y-axis"),
-                "name": series_data.get("label"),
-                "type": chart_type,
-            }
-            data_traces.append(trace)
     return {"layout": layout, "data": data_traces}
