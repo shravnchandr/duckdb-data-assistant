@@ -1,6 +1,7 @@
 """Run one SQL agent: plan a query from the schema, generate SQL, execute it and repair it on errors."""
 
 import traceback
+from decimal import Decimal
 from typing import Any, cast
 
 import sqlparse
@@ -20,6 +21,12 @@ from local.warehouse import agent_registry
 from loguru import logger
 
 COMBINED_AGENT_SEPARATOR = "+"
+
+
+def _plain_number(value: Any) -> Any:
+    """DuckDB returns DECIMAL for expressions such as count(*) * 100.0. Left as Decimal, they were serialized as
+    strings in the response; as floats they stay numbers and are rounded for display."""
+    return float(value) if isinstance(value, Decimal) else value
 
 
 class SQLRepairManager:
@@ -76,7 +83,7 @@ class SQLRepairManager:
             fetched = self.cursor.fetchall()
         else:
             fetched, self.truncated = self.cursor.fetch_limited(self.max_rows)
-        rows = [dict(zip(columns, row)) for row in fetched]
+        rows = [dict(zip(columns, map(_plain_number, row))) for row in fetched]
         logger.info(
             f"[SQLExecute] success | agent={self.agent_name} | rows={len(rows)} | truncated={self.truncated}"
         )
