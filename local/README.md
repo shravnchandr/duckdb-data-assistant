@@ -5,7 +5,7 @@ the Olist e-commerce and marketing funnel datasets.
 
 | Option | Effect |
 |---|---|
-| No question | Start an interactive session with conversation history. |
+| No question | Start an interactive session. Follow-ups can refer to the previous answer, its table and chart. |
 | `--show-prompts` | Show rendered prompts and intermediate model responses. |
 | `--json` | Print the assistant's structured response. |
 | `--plot` | Open a generated chart in a browser. |
