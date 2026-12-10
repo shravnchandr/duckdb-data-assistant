@@ -5,7 +5,7 @@ Contain the important schema interface for the endpoint, including
 2. ...
 """
 
-from typing import Any, Literal, Protocol
+from typing import Any, Literal
 from uuid import uuid4
 
 from local.warehouse import agent_registry

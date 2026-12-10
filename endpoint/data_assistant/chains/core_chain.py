@@ -77,7 +77,7 @@ class DataAssistantChain(RAGChain):
             logger.debug("[ParseRequest] json_parse_success")
         except json.JSONDecodeError:
             logger.error("[ParseRequest] json_parse_failure")
-            raise ValueError("The last message content is not a valid JSON string.")
+            raise ValueError("The last message content is not a valid JSON string.") from None
         if not isinstance(data_dict, dict):
             raise ValueError("The last message content must be a JSON object.")
 
@@ -106,7 +106,7 @@ class DataAssistantChain(RAGChain):
                 f"missing={str(e)} | "
                 f"available_keys={list(data_dict.keys())}"
             )
-            raise ValueError("The content json schema must have user_query and llm.")
+            raise ValueError("The content json schema must have user_query and llm.") from e
 
         global_state = DataAssistantState(
             user_query=user_query,

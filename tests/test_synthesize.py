@@ -1,6 +1,5 @@
 """Answer step: parsing model output, null fields, charts and failures (audit #8, #11, #15)."""
 
-import json
 
 import pytest
 
