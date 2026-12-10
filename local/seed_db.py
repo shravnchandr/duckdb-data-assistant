@@ -314,7 +314,8 @@ def download(target: Path) -> None:
 # Load
 # ============================================================
 def table_sql(table: Table, csv_path: Path) -> str:
-    src = f"read_csv('{csv_path}', header=true, all_varchar=true)"
+    quoted_path = str(csv_path).replace("'", "''")  # SQL string literal: double any single quote
+    src = f"read_csv('{quoted_path}', header=true, all_varchar=true)"
     if table.select:
         return f"WITH src AS (SELECT * FROM {src}) {table.select}"
     renames, cleanups = table.renames or {}, table.cleanups or {}
