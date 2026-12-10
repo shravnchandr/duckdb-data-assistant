@@ -42,18 +42,6 @@ def router_step(global_state: dict[str, Any]) -> DataAssistantState:
         default=str,
     )
 
-    # prompt = ROUTER_PROMPT.format(
-    #     input=global_state_obj.user_query,
-    #     agent_descriptions=agent_descriptions,
-    #     chat_history=history_json_str,
-    # )
-
-    # logger.debug(
-    #     f"[RouterStep] prompt_stats | "
-    #     f"prompt_len={len(prompt)} | "
-    #     f"agent_desc_len={len(agent_descriptions)}"
-    # )
-
     try:
         response_str, usage = llm_service.invoke(
             prompt=ROUTER_PROMPT,

@@ -6,8 +6,8 @@ llm_service:
     gpt-4o-mini: {}
     gpt-o1: {}
     gpt-o1-mini: {}
-    genmini-2.5-flash: {}
-    genmini-2.5-pro: {}
+    gemini-2.5-flash: {}
+    gemini-2.5-pro: {}
   parameters:
     temperature: 0.0
     # Passed to the provider SDK, which retries rate limits (429) and server errors with backoff.

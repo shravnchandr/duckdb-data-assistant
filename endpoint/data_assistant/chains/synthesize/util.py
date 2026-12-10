@@ -1,15 +1,6 @@
 import json
 import re
-from typing import Any, Dict, List, Union
-
-# ===============POSTPROCESS SQL QUERY===============
-def to_list_of_str(value: Union[str, List[str]]) -> List[str]:
-    if isinstance(value, list):
-        return [str(v).strip() for v in value if v and str(v).strip()]
-    elif isinstance(value, str):
-        return [v.strip() for v in value.split(",") if v.strip()]
-    raise ValueError(f"Expected str or list[str], got: {type(value)}")
-
+from typing import Any, Dict, List
 
 # ===============POSTPROCESS ANSWER CHAT===============
 def _link_replacer(match):
@@ -208,19 +199,6 @@ def postprocess_convert_sql_output_to_table(validation_data_list: List[List[Dict
 
 
 # ===============VALIDATE REFERENCE RETRIVE TABLES FOR RESPONSE===============
-def postprocess_streaming_retrive_information(raw_retrieved_info: dict):
-    list_retrieved_info = raw_retrieved_info.get("retrieved_info")
-    if not list_retrieved_info:
-        return []
-
-    return [
-        f"{info['metadata'].get('database_name')}.{info['metadata'].get('table_name')}.{info['metadata'].get('column_name')}"
-        for info in list_retrieved_info
-        if info.get("metadata")
-    ]
-
-
-# ===============POSTPROCESS ANSWER CHART===============
 # Plotly.js has no "line" trace type; a line chart is a scatter trace drawn with lines.
 _PLOTLY_TRACE_STYLE = {"line": {"type": "scatter", "mode": "lines"}, "bar": {"type": "bar"}}
 

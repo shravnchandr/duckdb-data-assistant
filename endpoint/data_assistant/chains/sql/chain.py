@@ -4,7 +4,7 @@ Docstring for projects.endpoint.data_assistant.chains.sql.chain
 
 from typing import Any, cast
 
-from core.parrallel_engine import ParallelRunner
+from core.parallel_engine import ParallelRunner
 from endpoint.data_assistant.config import (
     schema_retrieval_config,
     sql_application_config,
