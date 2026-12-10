@@ -18,6 +18,7 @@ def test_sql_agent_matches_registered_names_case_insensitively(monkeypatch, fake
     result = sql_run.run_sql_agent({"agent_name": "commerce", "revised_query": "q", "llm": "m", "catalog_name": "c",
                                     "schema_name": "s", "max_sql_retries": 0})
     assert result["error"] is None and result["result_data"] == [{"n": 2}]
+    assert result["agent_name"] == "Commerce"
     assert collections == ["commerce_schema"]
 
 
