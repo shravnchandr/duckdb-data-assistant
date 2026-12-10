@@ -1,9 +1,10 @@
 """Build schema context from local DuckDB metadata."""
 
+import functools
 from collections import defaultdict
 from typing import cast
 
-from local.llm import LocalEmbeddings
+from local.llm import LocalEmbeddings, embedding_model_name
 from local.warehouse import LocalVectorIndex
 from loguru import logger
 
@@ -103,6 +104,12 @@ def format_schema_from_documents(documents):
     return "\n".join(output_lines)
 
 
+@functools.lru_cache(maxsize=2)
+def _embeddings(model_name: str) -> LocalEmbeddings:
+    """Load the embedding model once per model name; loading FastEmbed's ONNX model takes seconds."""
+    return LocalEmbeddings()
+
+
 SCHEMA_INDEX_COLUMNS = [
     "content",
     "database_name",
@@ -155,13 +162,14 @@ def retrieve_schemas_str(
 
     if not query:
         raise ValueError("Vector schema retrieval needs the user query.")
-    query_vector = LocalEmbeddings().embed_query(query)
+    query_vector = _embeddings(embedding_model_name()).embed_query(query)
     hits = _search(index, query_vector, int(retrieval.get("top_k", 25)))
 
     # doc layout follows SCHEMA_INDEX_COLUMNS: [2]=table, [3]=column, [5]=is_pk, [8]=is_fk
     matched_tables = sorted({doc[2] for doc in hits})
     table_docs = (
-        _search(index, query_vector, ALL_ROWS, filters={"table_name": matched_tables})
+        # Key columns only need the matched tables' metadata, not similarity scores.
+        _search(index, [], ALL_ROWS, filters={"table_name": matched_tables})
         if matched_tables
         else []
     )

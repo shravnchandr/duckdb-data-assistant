@@ -1,5 +1,6 @@
 """Read-only DuckDB query execution and local schema retrieval."""
 
+import functools
 import threading
 from pathlib import Path
 from typing import Any
@@ -15,8 +16,9 @@ DATA_DIR = LOCAL_DIR / "data"
 AGENTS_TABLE = "agents"
 
 
+@functools.cache
 def catalog_location() -> tuple[str, str]:
-    """(catalog, schema) the endpoint queries, read from the endpoint config."""
+    """(catalog, schema) the endpoint queries, read once from the endpoint config."""
     with open(ROOT / "endpoint" / "data_assistant" / "config.yaml") as f:
         uc = yaml.safe_load(f)["sql_catalog"]
     return uc["catalog_name"], uc["schema_name"]
@@ -47,6 +49,13 @@ def _database() -> duckdb.DuckDBPyConnection:
 
 def agent_registry() -> dict[str, tuple[str, str]]:
     """Agents defined by the loaded dataset: {agent: (index_table, description)}."""
+    return dict(_read_agent_registry())
+
+
+@functools.cache
+def _read_agent_registry() -> dict[str, tuple[str, str]]:
+    # Read once: the database is opened read-only and the connection lives for the whole process, so
+    # the registry cannot change while it runs. A failed read raises and is retried on the next call.
     catalog, schema = catalog_location()
     conn = _database().cursor()
     try:
