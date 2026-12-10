@@ -66,50 +66,53 @@ def post_process_link_in_answer(markdown: str) -> str:
     return pattern.sub(_link_replacer, markdown)
 
 
+# A list marker glued to its text: "*item", "-item" or "1.Item". The text must start with a letter, so bold
+# (**x**), rules (---), negative numbers (-12.5) and decimals (3.5) are left alone.
+_GLUED_STAR_BULLET = re.compile(r"^\*(?=[^\W\d_])")
+_GLUED_DASH_BULLET = re.compile(r"^-(?=[^\W\d_])")
+_GLUED_NUMBERED_ITEM = re.compile(r"^(\d+\.)(?=[^\W\d_])")
+# __bold__ as a whole word; identifiers such as product__id_name__test are not bold.
+_UNDERSCORE_BOLD = re.compile(r"(?<![\w`])__(?=\S)(.+?)(?<=\S)__(?![\w`])")
+_INLINE_CODE = re.compile(r"(`[^`\n]*`)")
+_FENCE_LINE = re.compile(r"^\s*(```|~~~)")
+
+
+def _normalize_list_marker(line: str) -> str:
+    indent = line[: len(line) - len(line.lstrip(" "))]
+    stripped = line.strip()
+
+    if stripped.startswith("•"):
+        return f"{indent}* {stripped[1:].lstrip()}"
+    # A single leading * with no closing * is a bullet; *text* is italics.
+    if _GLUED_STAR_BULLET.match(stripped) and stripped.count("*") == 1:
+        return f"{indent}* {stripped[1:]}"
+    if _GLUED_DASH_BULLET.match(stripped):
+        return f"{indent}- {stripped[1:]}"
+    if match := _GLUED_NUMBERED_ITEM.match(stripped):
+        return f"{indent}{match.group(1)} {stripped[match.end():]}"
+    return line
+
+
+def _normalize_line(line: str) -> str:
+    line = _normalize_list_marker(line)
+    # Convert __bold__ outside inline code spans.
+    parts = _INLINE_CODE.split(line)
+    return "".join(
+        part if i % 2 else _UNDERSCORE_BOLD.sub(r"**\1**", part) for i, part in enumerate(parts)
+    )
+
+
 def post_process_answer(answer: str) -> str:
-    # Post process link in answer
-    processed_link_in_answer = post_process_link_in_answer(markdown=answer)
-    underscore_bold_pattern = re.compile(r"__(.*?)__")
-    # Post process bold text in answer
-    processed_text = underscore_bold_pattern.sub(r"**\1**", processed_link_in_answer)
-    # Post process lines and bullet point in answer
-
-    lines = processed_text.split("\n")
+    """Normalize list markers and bold in the model's Markdown, leaving code blocks untouched."""
     processed_lines = []
-    numbered_list_pattern = re.compile(r"(\d+\.)([^\s].*)")
-    for line in lines:
-        # Use strip() to ignore leading whitespace when checking the pattern
-        stripped_line = line.strip()
-
-        if stripped_line.startswith("•"):
-            # Find original indentation
-            leading_spaces = len(line) - len(line.lstrip(" "))
-            # Get content after the bullet, stripping any extra space
-            content = stripped_line[1:].lstrip()
-            # Reconstruct the line with a standard Markdown bullet
-            line = " " * leading_spaces + "* " + content
-
-        elif stripped_line.startswith("*") and not stripped_line.startswith("* "):
-            leading_spaces = len(line) - len(line.lstrip(" "))
-            line = " " * leading_spaces + "* " + stripped_line[1:]
-        elif stripped_line.startswith("-") and not stripped_line.startswith("- "):
-            leading_spaces = len(line) - len(line.lstrip(" "))
-            line = " " * leading_spaces + "- " + stripped_line[1:]
+    in_code_block = False
+    for line in post_process_link_in_answer(markdown=answer).split("\n"):
+        if _FENCE_LINE.match(line):
+            in_code_block = not in_code_block
+            processed_lines.append(line)
         else:
-            match = numbered_list_pattern.match(stripped_line)
-            if match:
-                leading_spaces = len(line) - len(line.lstrip(" "))
-                # group(1) is the number part (e.g., "1."), group(2) is the text
-                number_part = match.group(1)
-                content_part = match.group(2)
-                line = f"{' ' * leading_spaces}{number_part} {content_part}"
-
-        processed_lines.append(line)
-
-    # Join the lines back into a single string
-    processed_text = "\n".join(processed_lines)
-
-    return processed_text
+            processed_lines.append(line if in_code_block else _normalize_line(line))
+    return "\n".join(processed_lines)
 
 
 # ===============POSTPROCESS ANSWER TABLE===============

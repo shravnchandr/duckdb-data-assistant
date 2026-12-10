@@ -8,9 +8,12 @@ dependencies = []
 
 [tool.uv]
 package = false
-default-groups = ["local"]
+default-groups = ["local", "dev"]
 
 [dependency-groups]
+dev = [
+    "pytest>=8",
+]
 local = [
     "langchain>=0.3.27,<0.4",
     "langchain-openai>=0.3,<0.4",
@@ -26,3 +29,7 @@ local = [
     "python-dotenv>=1",
     "fastembed>=0.4",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
