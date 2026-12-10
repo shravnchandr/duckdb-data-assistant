@@ -1,6 +1,4 @@
-"""
-Docstring for projects.endpoint.data_assistant.chains.sql.chain
-"""
+"""Run one SQL agent: plan a query from the schema, generate SQL, execute it and repair it on errors."""
 
 import traceback
 from typing import Any, cast
@@ -13,33 +11,19 @@ from endpoint.data_assistant.prompts import (
     SQL_GEN_PROMPT,
 )
 from endpoint.data_assistant.schema import SQLAgentOutput
+from endpoint.data_assistant.utility.llm_output import extract_sql
 from endpoint.data_assistant.utility.sql_util import get_db_cursor
 from endpoint.data_assistant.utility.vector_util import (
     retrieve_schemas_str,
 )
 from local.warehouse import agent_registry
+from loguru import logger
 
 COMBINED_AGENT_SEPARATOR = "+"
-from loguru import logger
-from tenacity import (
-    Future,
-    RetryCallState,
-    retry,
-    retry_if_exception_type,
-    stop_after_attempt,
-)
-
-
-def _clean_sql(sql: str) -> str:
-    """Standardizes SQL string formatting. This is a hardcoded piece of code btw, change later"""
-    cleaned = sql.replace("```sql", "").replace("```", "").strip()
-    return cleaned
 
 
 class SQLRepairManager:
-    """
-    Manage the lifecycle of SQL execution and self-correction
-    """
+    """Execute a query, asking the model to repair it after each failure, up to max_retries repairs."""
 
     def __init__(
         self,
@@ -61,82 +45,58 @@ class SQLRepairManager:
 
         self.token_usage: dict = {"sql_error_token_usage": []}
 
-        self.execute = retry(
-            stop=stop_after_attempt(max_retries + 1),
-            retry=retry_if_exception_type(Exception),
-            before_sleep=self._attempt_fix_logic,
-            retry_error_callback=self._return_failure_response,
-            reraise=True,
-        )(self._execute_main)
+    def execute(self) -> tuple[list[dict], str, str | None]:
+        """Returns (rows, final_sql, error). error is None on success and the latest failure otherwise."""
+        attempts = self.max_retries + 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return self._execute_main(), self.current_sql, None
+            except Exception as e:
+                self.last_error = str(e)
+                logger.warning(
+                    f"[SQLRepair] agent={self.agent_name} | attempt={attempt}/{attempts} | error={self.last_error}"
+                )
+            if attempt == attempts or not self._repair(attempt, attempts):
+                break
 
-    def _execute_main(self) -> tuple[list, str]:
-        logger.debug(
-            f"[SQLExecute] agent={self.agent_name} | " f"sql_preview={self.current_sql[:200]}"
-        )
-        try:
-            self.cursor.execute(operation=self.current_sql)
+        logger.error(f"[SQLRepair] gave_up | agent={self.agent_name} | last_error={self.last_error}")
+        return [], self.current_sql, self.last_error
 
-            if self.cursor.description:
-                columns = [desc[0] for desc in self.cursor.description]
-                rows = self.cursor.fetchall()
-                rows = [dict(zip(columns, row)) for row in rows]
+    def _execute_main(self) -> list[dict]:
+        logger.debug(f"[SQLExecute] agent={self.agent_name} | sql_preview={self.current_sql[:200]}")
+        self.cursor.execute(operation=self.current_sql)
+        if not self.cursor.description:
+            return []
+        columns = [desc[0] for desc in self.cursor.description]
+        rows = [dict(zip(columns, row)) for row in self.cursor.fetchall()]
+        logger.info(f"[SQLExecute] success | agent={self.agent_name} | rows={len(rows)}")
+        return rows
 
-                logger.info(f"[SQLExecute] success | agent={self.agent_name} | rows={len(rows)}")
-            else:
-                rows = []
-        except Exception as e:
-            logger.error(f"[SQLExecute] failure | agent={self.agent_name} | error={str(e)}")
-            raise e
-        return rows, self.current_sql
-
-    def _attempt_fix_logic(self, retry_state: RetryCallState) -> None:
-        """This runs AFTER a failure but BEFORE the next attempt. This is where we ask the LLM to fix the sql
-
-        Args:
-            retry_state (RetryCallState): retry call state
-        """
-
-        exception = cast(Future, retry_state.outcome).exception()
-        self.last_error = str(exception)
-        attempt_num = retry_state.attempt_number
-        logger.warning(
-            f"[SQLRepair] agent={self.agent_name} | "
-            f"attempt={attempt_num}/{self.max_retries + 1} | "
-            f"error={self.last_error}"
-        )
-
+    def _repair(self, attempt: int, attempts: int) -> bool:
+        """Ask the model for a corrected query. Returns False if the repair call itself failed."""
         logger.info(f"[SQLRepair] invoking LLM fix | agent={self.agent_name} | llm={self.llm}")
+        try:
+            fix_response_sql_str, usage_fix = llm_service.invoke(
+                prompt=SQL_FIX_PROMPT_TEMPLATE,
+                stage_name=f"SQL fix prompt for agent {self.agent_name} (Attempt: {attempt}/{attempts})",
+                model_name=self.llm,
+                invalid_sql=self.current_sql,
+                error_message=self.last_error,
+                question=self.repair_context.get("question", ""),
+                schema_context=self.repair_context.get("schema_context", ""),
+                query_plan=self.repair_context.get("query_plan", ""),
+            )
+        except Exception as e:
+            logger.error(f"[SQLRepair] fix_call_failed | agent={self.agent_name} | error={e}")
+            self.last_error = f"{self.last_error} (SQL repair call failed: {e})"
+            return False
 
-        fix_response_sql_str, usage_fix = llm_service.invoke(
-            prompt=SQL_FIX_PROMPT_TEMPLATE,
-            stage_name=f"SQL fix prompt for agent {self.agent_name} (Attempt: {attempt_num}/{self.max_retries + 1})",
-            model_name=self.llm,
-            invalid_sql=self.current_sql,
-            error_message=self.last_error,
-            question=self.repair_context.get("question", ""),
-            schema_context=self.repair_context.get("schema_context", ""),
-            query_plan=self.repair_context.get("query_plan", ""),
-        )
         if usage_fix is not None:
-            self.token_usage.setdefault("sql_error_token_usage", []).append(usage_fix)
-
-        fix_response_sql_str = cast(str, fix_response_sql_str)
-        self.current_sql = _clean_sql(fix_response_sql_str)
+            self.token_usage["sql_error_token_usage"].append(usage_fix)
+        self.current_sql = extract_sql(cast(str, fix_response_sql_str))
         pretty_sql = sqlparse.format(self.current_sql, reindent=True, keyword_case="upper")
-        logger.debug(
-            f"[SQLRepair] new_sql_generated | agent={self.agent_name} | "
-            f"sql_preview={pretty_sql}"
-        )
-
-    def _return_failure_response(self, retry_state: RetryCallState) -> tuple[list[dict], str]:
-        """
-        Called when retries are exhausted. Returns the standard error format.
-        """
-        logger.error(
-            f"[SQLRepair] exhausted_retries | agent={self.agent_name} | "
-            f"last_error={self.last_error}"
-        )
-        return [{"error": self.last_error}], self.current_sql
+        logger.debug(f"[SQLRepair] new_sql_generated | agent={self.agent_name} | sql_preview={pretty_sql}")
+        return True
 
 
 def _execute_sql_with_retry(
@@ -146,14 +106,11 @@ def _execute_sql_with_retry(
     agent_name: str,
     llm: str,
     repair_context: dict[str, str] | None = None,
-) -> tuple[list, str, dict]:
-    """
-    Wrapper to maintain backward compatibility with your existing function signature.
-    Returns rows, final_sql, and token_usage collected during fix attempts.
-    """
+) -> tuple[list, str, str | None, dict]:
+    """Returns rows, final_sql, error (None on success) and the token usage of repair calls."""
     manager = SQLRepairManager(initial_sql, cursor, agent_name, llm, max_retries, repair_context)
-    rows, final_sql = manager.execute()
-    return rows, final_sql, manager.token_usage
+    rows, final_sql, error = manager.execute()
+    return rows, final_sql, error, manager.token_usage
 
 
 def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
@@ -176,22 +133,23 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
     )
 
     agent_name = agent_name.lower()
-    registry = agent_registry()
-    # A combined name such as "commerce+marketing" plans one query over every listed agent's tables.
-    unknown = [name for name in agent_name.split(COMBINED_AGENT_SEPARATOR) if name not in registry]
-    if unknown:
-        raise ValueError(
-            f"No collection mapping found for agent: {unknown}. Available agent names: {list(registry)}"
-        )
-    collections = [registry[name][0] for name in agent_name.split(COMBINED_AGENT_SEPARATOR)]
-
-    connection, cursor = get_db_cursor()
+    connection = cursor = None
     instruction_text: str | None = None
     raw_sql: str | None = None
     final_sql: str | None = None
     result_data: list | None = None
 
     try:
+        registry = agent_registry()
+        # A combined name such as "commerce+marketing" plans one query over every listed agent's tables.
+        unknown = [name for name in agent_name.split(COMBINED_AGENT_SEPARATOR) if name not in registry]
+        if unknown:
+            raise ValueError(
+                f"No collection mapping found for agent: {unknown}. Available agent names: {list(registry)}"
+            )
+        collections = [registry[name][0] for name in agent_name.split(COMBINED_AGENT_SEPARATOR)]
+        connection, cursor = get_db_cursor()
+
         logger.debug(
             f"[SQLAgent] schema_retrieval | agent={agent_name} | "
             f"catalog={catalog_name} | schema={schema_name}"
@@ -235,7 +193,7 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
 
         total_token_usage["sql_gen_token_usage"] = usage_sql_gen or {}
 
-        raw_sql = _clean_sql(cast(str, sql_str))
+        raw_sql = extract_sql(cast(str, sql_str))
 
         pretty_sql = sqlparse.format(raw_sql, reindent=True, keyword_case="upper")
 
@@ -243,7 +201,7 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
 
         logger.debug(f"[SQLAgent] raw_sql_preview | agent={agent_name} | " f"sql=\n{pretty_sql}")
 
-        result_data, final_sql, retry_token_usage = _execute_sql_with_retry(
+        result_data, final_sql, sql_error, retry_token_usage = _execute_sql_with_retry(
             cursor=cursor,
             initial_sql=raw_sql,
             max_retries=max_sql_retries,
@@ -257,7 +215,7 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
         )
         logger.info(
             f"[SQLAgent] execution_complete | agent={agent_name} | "
-            f"status={'failure' if result_data and 'error' in result_data[0] else 'success'}"
+            f"status={'failure' if sql_error else 'success'}"
         )
 
         error_usages = retry_token_usage.get("sql_error_token_usage", [])
@@ -273,10 +231,10 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
             f"sql_fix_attempts={len(total_token_usage['sql_error_token_usage'])}"
         )
 
-        if result_data and len(result_data) == 1 and "error" in result_data[0]:
+        if sql_error is not None:
             output_model = SQLAgentOutput(
                 agent_name=agent_name,
-                error=result_data[0]["error"],
+                error=sql_error,
                 instruction=instruction_text,
                 final_sql=final_sql,
                 result_data=result_data,
@@ -310,5 +268,7 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
         out["token_usage"] = total_token_usage
         return out
     finally:
-        cursor.close()
-        connection.close()
+        if cursor is not None:
+            cursor.close()
+        if connection is not None:
+            connection.close()

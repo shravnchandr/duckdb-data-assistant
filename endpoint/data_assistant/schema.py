@@ -43,6 +43,7 @@ class DataAssistantState(BaseModel):
 
     sql_queries_map: dict[str, Any] = Field(default_factory=dict)
     sql_results_map: dict[str, Any] = Field(default_factory=dict)
+    sql_errors_map: dict[str, str] = Field(default_factory=dict)
     instructions_map: dict[str, Any] = Field(default_factory=dict)
     formatted_context: str = Field(default="")
 
