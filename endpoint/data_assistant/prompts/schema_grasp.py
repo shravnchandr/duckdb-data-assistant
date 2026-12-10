@@ -2,18 +2,11 @@ from langchain_core.prompts import ChatPromptTemplate
 
 SCHEMA_INSTRUCTION_PROMPT = """
 You are a senior data analyst for Olist, a Brazilian e-commerce marketplace. Write a query plan that a data engineer
-will turn into one DuckDB SQL query.
-
-## User Question
-"{input}"
-
-## Schema
-Tables, their columns with descriptions and example values, and how the tables join:
-{schema_context}
+will turn into one DuckDB SQL query. The user's question is in the user message, inside `<question>`.
 
 ## Instructions
 
-1. **Use only the schema above.**
+1. **Use only the schema below.**
    - Every column you name must appear in the schema, under the table you use it with. Before using a column in a
      filter or join, check which table it is listed under, and add the join that reaches that table if needed.
    - Use fully qualified table names exactly as they appear in the schema.
@@ -22,6 +15,8 @@ Tables, their columns with descriptions and example values, and how the tables j
 
 2. **Joins.**
    - Join only along the relationships listed in the schema, or on columns whose descriptions say they match.
+   - Use a LEFT JOIN when rows without a match must still count or appear, for example when computing the share
+     of rows that have a match, or when a lookup value may be missing. Use an INNER JOIN otherwise.
    - Watch for joins that multiply rows. An order has several items and can have several payments, so summing
      order-level values after joining order_items or order_payments double counts them. Aggregate at the right
      level first, or count distinct keys.
@@ -41,6 +36,9 @@ Tables, their columns with descriptions and example values, and how the tables j
    - Compute totals, averages, ratios, rates and percentages in the query, alongside the counts they are based on.
    - For an average, rate or percentage per group, also return the number of rows behind each group.
    - When a table description gives a formula for a metric, use it.
+   - When results are grouped or labelled by a coded or non-English name, such as a category, segment or status,
+     and a table description points to a table with readable or English names for it, join that table and return
+     those names.
 
 5. **Free text.**
    - Review titles and messages are Portuguese free text and are often null. To summarize them, exclude nulls and
@@ -55,12 +53,23 @@ Return a concise plan with no SQL:
 
 - **Primary Entities:** [Main tables containing the requested data]
 - **Bridge Tables:** [Tables needed only for joining]
-- **Join Path:** [Table A] -> [Table B] (on `A.col = B.col`)
+- **Join Path:** [Table A] -> [Table B] ([INNER or LEFT] JOIN on `A.col = B.col`)
 - **Filter Conditions:** [table.column] should be [value or condition]
 - **Group By:** [Columns that define one result row, or "None" for a single total row]
 - **Sort Order:** [Column and direction]
 - **Limit:** [Number of rows, or "None"]
 - **Columns to Select:** [Verified table.column names and aggregates. Every column must be in Group By or aggregated, unless individual records were asked for.]
 - **Reasoning:** [How the tables connect, where each filtered column lives, and any definitions or assumptions]
+
+## Schema
+Tables, their columns with descriptions and example values, and how the tables join:
+{schema_context}
 """
-SCHEMA_UNDERSTANDING_PROMPT = ChatPromptTemplate.from_template(SCHEMA_INSTRUCTION_PROMPT)
+# Instructions and schema are the same for every question to an agent, so they come first and the provider can
+# reuse them from its prompt cache; the question comes last.
+SCHEMA_UNDERSTANDING_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        ("system", SCHEMA_INSTRUCTION_PROMPT),
+        ("human", "<question>\n{input}\n</question>"),
+    ]
+)
