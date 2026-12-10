@@ -17,12 +17,35 @@ from loguru import logger
 from .sql_run import COMBINED_AGENT_SEPARATOR, run_sql_agent
 
 
-def _format_rows_for_synthesis(rows: list[Any], max_rows: int) -> tuple[str, str]:
-    """Returns (header note, rows text). Large results are cut to the first max_rows."""
+def _table_cell(value: Any) -> str:
+    if value is None:
+        return "null"
+    # Keep each row on one line and the column separators intact.
+    return str(value).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+
+
+def _rows_as_table(rows: list[dict[str, Any]]) -> str:
+    """Rows as a Markdown table: column names once, then one line per row."""
+    if not rows:
+        return "(no rows)"
+    columns = list(dict.fromkeys(key for row in rows for key in row))
+    lines = ["| " + " | ".join(columns) + " |", "|" + " --- |" * len(columns)]
+    lines += ["| " + " | ".join(_table_cell(row.get(col)) for col in columns) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def _format_rows_for_synthesis(
+    rows: list[Any], max_rows: int, truncated: bool = False
+) -> tuple[str, str]:
+    """Returns (header note, rows table). Rows beyond max_rows are left out and the note says so."""
     rows = rows or []
+    if truncated:
+        note = f"more than {len(rows)} rows; the query was cut off after {len(rows)}"
+    else:
+        note = f"{len(rows)} rows"
     if len(rows) > max_rows:
-        return f"{len(rows)} rows, showing the first {max_rows}", str(rows[:max_rows])
-    return f"{len(rows)} rows", str(rows)
+        note += f", showing the first {max_rows}"
+    return note, _rows_as_table(rows[:max_rows])
 
 
 def _aggregate_result(
@@ -42,7 +65,9 @@ def _aggregate_result(
             global_state.sql_results_map[agent_name] = res["result_data"]
             global_state.instructions_map[agent_name] = res["instruction"]
 
-            row_note, rows_text = _format_rows_for_synthesis(res["result_data"], max_rows)
+            row_note, rows_text = _format_rows_for_synthesis(
+                res["result_data"], max_rows, truncated=bool(res.get("truncated"))
+            )
             global_state.formatted_context += (
                 f"=== DATA SOURCES: {agent_name.upper()} ({row_note}) === \n"
                 f"Query plan that produced these rows:\n{res['instruction']}\n\n"
@@ -90,6 +115,7 @@ def orchestrate_sql_processing(global_state: DataAssistantState) -> DataAssistan
             "catalog_name": sql_catalog["catalog_name"],
             "schema_name": sql_catalog["schema_name"],
             "max_sql_retries": sql_application_config["max_sql_retries"],
+            "max_rows_fetched": sql_application_config.get("max_rows_fetched"),
             "schema_retrieval": schema_retrieval_config,
         }
         for name in agent_groups

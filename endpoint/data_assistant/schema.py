@@ -71,3 +71,4 @@ class SQLAgentOutput(BaseModel):
         None, description="The error during the LLm generation, or duing the sql execution"
     )
     status: Literal["success", "failure"] = Field("success")
+    truncated: bool = Field(False, description="True when the query returned more rows than were fetched")

@@ -76,3 +76,28 @@ def test_failures_go_to_the_errors_map_not_the_rows():
     assert state.sql_errors_map == {"commerce": "Binder Error"}
     assert "Error: Binder Error" in state.formatted_context
     assert postprocess_convert_sql_output_to_table([[]]) == {"columns": [], "data": []}
+
+
+# ----- Row cap -----
+
+def test_fetches_at_most_max_rows_and_flags_truncation(duckdb_cursor, fake_llm):
+    fake_llm()
+    manager = SQLRepairManager(GOOD_SQL, duckdb_cursor, "commerce", "m", max_retries=0, max_rows=1)
+    rows, _, error = manager.execute()
+    assert rows == [{"order_id": 1, "price": 10.5}] and error is None
+    assert manager.truncated is True
+
+
+def test_result_that_fits_is_not_truncated(duckdb_cursor, fake_llm):
+    fake_llm()
+    manager = SQLRepairManager(GOOD_SQL, duckdb_cursor, "commerce", "m", max_retries=0, max_rows=2)
+    rows, _, _ = manager.execute()
+    assert len(rows) == 2 and manager.truncated is False
+
+
+def test_truncation_is_reported_to_the_answer_step():
+    state = DataAssistantState(user_query="q", conversation_history=[], llm="m")
+    result = _agent_result("commerce", [{"x": i} for i in range(3)])
+    result["truncated"] = True
+    _aggregate_result(state, [result], max_rows=2)
+    assert "more than 3 rows; the query was cut off after 3, showing the first 2" in state.formatted_context

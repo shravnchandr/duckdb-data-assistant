@@ -92,6 +92,14 @@ class LocalCursor:
         trace.record("sql_rows", row_count=len(rows))
         return rows
 
+    def fetch_limited(self, limit: int) -> tuple[list[tuple], bool]:
+        """Fetch at most `limit` rows. Returns (rows, truncated): truncated is True if more rows exist."""
+        rows = self._cursor.fetchmany(limit + 1)
+        truncated = len(rows) > limit
+        rows = rows[:limit]
+        trace.record("sql_rows", row_count=len(rows), truncated=truncated)
+        return rows, truncated
+
     def close(self) -> None:
         self._cursor.close()
 

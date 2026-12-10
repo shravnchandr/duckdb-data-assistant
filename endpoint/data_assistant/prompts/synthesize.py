@@ -21,6 +21,8 @@ Each source lists the query plan that produced it, then its rows.
    - If a source has 0 rows, say that no matching data was found. If it failed, say the data could not be retrieved.
    - If a header says only the first N rows are shown, base every statement on those rows, mention the total row
      count, and never invent values for rows that are not shown.
+   - If a header says the query was cut off, the result is incomplete: say it has more than that many rows, that
+     the table holds only the first of them, and do not describe the whole result from the rows you see.
    - When a top or bottom result rests on few rows (for example a count under 30 when counts are given), say so,
      and also name the leading result among groups with substantial counts.
 
