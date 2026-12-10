@@ -31,8 +31,9 @@ URLS = {
     "municipality_population": f"{IBGE}/v3/agregados/6579/periodos/2018/variaveis/9324?localidades=N6[all]",
     "state_gdp": f"{IBGE}/v3/agregados/5938/periodos/2017/variaveis/37?localidades=N3[all]",
     "holidays": "https://brasilapi.com.br/api/feriados/v1/{year}",
+    # A week early, so the first days have a rate to carry even if the range starts on a weekend or holiday.
     "usd_brl": "https://api.bcb.gov.br/dados/serie/bcdata.sgs.1/dados?formato=json"
-    f"&dataInicial={FIRST_DAY:%d/%m/%Y}&dataFinal={LAST_DAY:%d/%m/%Y}",
+    f"&dataInicial={FIRST_DAY - timedelta(days=7):%d/%m/%Y}&dataFinal={LAST_DAY:%d/%m/%Y}",
     "ipca": "https://api.bcb.gov.br/dados/serie/bcdata.sgs.433/dados?formato=json"
     f"&dataInicial={FIRST_DAY:%d/%m/%Y}&dataFinal={LAST_DAY:%d/%m/%Y}",
 }
@@ -80,10 +81,14 @@ def _get(url: str) -> Any:
 
 
 def _write(path: Path, rows: list[dict[str, Any]]) -> None:
-    with open(path, "w", newline="", encoding="utf-8") as f:
+    """Write to a temporary file and rename it into place, so an interrupted run never leaves a partial CSV
+    that a later run would take as complete."""
+    partial = path.with_name(path.name + ".partial")
+    with open(partial, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
+    partial.replace(path)
 
 
 # ============================================================
@@ -210,7 +215,8 @@ def exchange_rate_rows(series: list[dict], first: date, last: date) -> list[dict
     """One row per day. Quotes exist only on business days, so other days carry the latest earlier quote,
     with rate_date recording which day it came from. A plain join on date then covers every order."""
     quotes = {date.fromisoformat(_bcb_date(p["data"])): float(p["valor"]) for p in series}
-    rows, day, latest = [], first, None
+    earlier = [day for day in quotes if day < first]
+    rows, day, latest = [], first, max(earlier) if earlier else None
     while day <= last:
         if day in quotes:
             latest = day

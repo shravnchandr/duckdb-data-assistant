@@ -18,7 +18,6 @@ bootstrap.install()
 
 from endpoint.data_assistant.config import schema_retrieval_config, sql_catalog  # noqa: E402
 from endpoint.data_assistant.utility.vector_util import (  # noqa: E402
-    _column_docs,
     format_schema_from_documents,
     select_schema_tables,
 )
@@ -79,9 +78,9 @@ def main() -> None:
     args = parser.parse_args()
 
     retrieval = {**schema_retrieval_config, "mode": "vector"}
-    if args.top_k:
+    if args.top_k is not None:
         retrieval["top_k"] = args.top_k
-    if args.lookup_max_rows:
+    if args.lookup_max_rows is not None:
         retrieval["lookup_max_rows"] = args.lookup_max_rows
     if args.bridge_slack is not None:
         retrieval["bridge_slack"] = args.bridge_slack
@@ -101,7 +100,7 @@ def main() -> None:
         complete += not missing
         tables_sent += len(chosen)
         chars_sent += len(format_schema_from_documents([d for d in docs if short(d[2]) in chosen]))
-        chars_full += len(format_schema_from_documents(_column_docs(catalog, schema, agents)))
+        chars_full += len(format_schema_from_documents(docs))  # docs holds every table of the agents
         status = "ok     " if not missing else "MISSING"
         print(f"{status} {len(chosen):2d} tables  {question}" + (f"  -> missing {sorted(missing)}" if missing else ""))
         if args.verbose:

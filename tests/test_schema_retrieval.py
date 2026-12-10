@@ -41,6 +41,12 @@ def test_slack_adds_the_customer_path_too():
     assert set(bridge_tables(["regions", "order_items"], FKS, slack=1)) == {"states", "sellers", "orders", "customers"}
 
 
+def test_larger_slack_does_not_pull_in_dead_ends():
+    """A detour to a dead-end table and back is not a path; only tables on simple paths are bridges."""
+    with_leaves = FKS + [("orders", "leaf_a"), ("states", "leaf_b")]
+    assert set(bridge_tables(["regions", "order_items"], with_leaves, slack=2)) == {"states", "sellers", "orders", "customers"}
+
+
 def test_no_bridge_between_unconnected_tables():
     assert bridge_tables(["regions", "island"], FKS) == {}
 
@@ -112,4 +118,10 @@ def test_vector_mode_sends_matches_and_the_bridge_between_them(fake_index):
 def test_vector_mode_explains_missing_embeddings(monkeypatch, fake_index):
     monkeypatch.setattr(vector_util, "read_table_index", lambda agent: [("db.s.orders", 1, None)])
     with pytest.raises(RuntimeError, match="--with-embeddings"):
+        vector_util.retrieve_schema_context("db", "s", {"commerce": "x"}, "q", {"mode": "vector"})
+
+
+def test_vector_mode_explains_an_embedding_model_mismatch(monkeypatch, fake_index):
+    monkeypatch.setattr(vector_util, "_embeddings", lambda name: type("E", (), {"embed_query": lambda self, q: [1.0, 0.0, 0.0]})())
+    with pytest.raises(RuntimeError, match="dimensions"):
         vector_util.retrieve_schema_context("db", "s", {"commerce": "x"}, "q", {"mode": "vector"})

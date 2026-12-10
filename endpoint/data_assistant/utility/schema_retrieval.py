@@ -8,8 +8,8 @@ In "full" mode the planner sees every table. In "vector" mode this module picks 
 
 2. Bridge Matched tables may not join directly: "revenue by customer state" can match order_items and states,
           which connect only through orders and customers. The foreign keys form a graph with tables as nodes.
-          Breadth-first search gives the join distance between tables, and every table on a path between two
-          matched tables, up to `bridge_slack` joins longer than the shortest, is added as a "bridge".
+          Breadth-first search gives the shortest join distance, and a depth-first search adds every table on a
+          simple path between two matched tables up to `bridge_slack` joins longer than that, as a "bridge".
 
 3. Lookup Tables that selected tables point to by foreign key are added as "lookup" tables: small ones such as
           category_translation or regions for every selected table, since they are cheap and often needed for
@@ -76,13 +76,34 @@ def hop_distances(start: str, neighbours: dict[str, set[str]]) -> dict[str, int]
     return distance
 
 
+def tables_on_paths(start: str, goal: str, neighbours: dict[str, set[str]], max_joins: int) -> set[str]:
+    """Every table on a simple path (no table twice) from start to goal with at most max_joins joins.
+
+    Depth-first search, pruned with the distance to the goal: a branch that can no longer arrive within max_joins
+    is not explored, so this stays fast on large schemas.
+    """
+    to_goal = hop_distances(goal, neighbours)
+    on_path: set[str] = set()
+
+    def walk(table: str, path: list[str]) -> None:
+        if table == goal:
+            on_path.update(path)
+            return
+        for nxt in neighbours.get(table, ()):
+            if nxt not in path and len(path) + to_goal.get(nxt, max_joins + 1) <= max_joins:
+                walk(nxt, [*path, nxt])
+
+    if start in to_goal and to_goal[start] <= max_joins:
+        walk(start, [start])
+    return on_path
+
+
 def bridge_tables(matched: list[str], foreign_keys: list[tuple[str, str]], slack: int = 1) -> dict[str, str]:
     """Step 2: tables needed to join the matched tables, mapped to the pair of matches they connect.
 
     The shortest path is not always the one the question means: order_items reaches states through sellers in two
     joins, but "revenue by customer state" needs the three-join path through orders and customers. So every table
-    on a path at most `slack` joins longer than the shortest is included. A table T is on such a path when
-    distance(start, T) + distance(T, goal) <= shortest + slack, which two breadth-first searches give directly.
+    on a simple path at most `slack` joins longer than the shortest is included.
     """
     neighbours = join_graph(foreign_keys)
     bridges: dict[str, str] = {}
@@ -91,11 +112,8 @@ def bridge_tables(matched: list[str], foreign_keys: list[tuple[str, str]], slack
         for goal in matched[i + 1 :]:
             if goal not in from_start:
                 continue  # no join path at all
-            to_goal = hop_distances(goal, neighbours)
-            limit = from_start[goal] + slack
-            for table in sorted(from_start):
-                on_path = from_start[table] + to_goal.get(table, limit + 1) <= limit
-                if on_path and table not in matched and table not in bridges:
+            for table in sorted(tables_on_paths(start, goal, neighbours, from_start[goal] + slack)):
+                if table not in matched and table not in bridges:
                     bridges[table] = f"joins {start.rsplit('.', 1)[-1]} to {goal.rsplit('.', 1)[-1]}"
     return bridges
 

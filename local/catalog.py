@@ -117,13 +117,12 @@ def write_index(conn: duckdb.DuckDBPyConnection, agent: str, entries: list[Index
         CREATE TABLE {fq(index_table_name(agent))} (
             ordinal INTEGER, content VARCHAR, database_name VARCHAR, table_name VARCHAR,
             column_name VARCHAR, column_type VARCHAR, is_primary_key BOOLEAN, nullable BOOLEAN,
-            example VARCHAR[], is_foreign_key BOOLEAN, related_table VARCHAR,
-            related_column VARCHAR, embedding DOUBLE[]
+            example VARCHAR[], is_foreign_key BOOLEAN, related_table VARCHAR, related_column VARCHAR
         )
     """)
     conn.executemany(
-        f"INSERT INTO {fq(index_table_name(agent))} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [(*row, None) for row in rows],
+        f"INSERT INTO {fq(index_table_name(agent))} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
     )
 
 

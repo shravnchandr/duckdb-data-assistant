@@ -2,12 +2,11 @@
 
 import functools
 from collections import defaultdict
-from typing import cast
 
 from endpoint.data_assistant.utility.schema_retrieval import SelectedTable, TableCandidate, select_tables
 from local import trace
 from local.llm import LocalEmbeddings, embedding_model_name
-from local.warehouse import LocalVectorIndex, read_table_index
+from local.warehouse import read_column_index, read_table_index
 from loguru import logger
 
 
@@ -127,26 +126,12 @@ SCHEMA_INDEX_COLUMNS = [
     "related_table",
     "related_column",
 ]
-ALL_ROWS = 10000
-
-
-def _search(index, query_vector: list[float], num_results: int, filters: dict | None = None) -> list:
-    extra = {"filters": filters} if filters else {}
-    search_results = index.similarity_search(
-        query_vector=query_vector,
-        columns=SCHEMA_INDEX_COLUMNS,
-        num_results=num_results,
-        **extra,
-    )
-    return cast(list, search_results["result"].get("data_array") or [])
-
-
 def _column_docs(catalog_name: str, schema_name: str, agents: dict[str, str]) -> list:
-    return [
-        doc
-        for index in agents.values()
-        for doc in _search(LocalVectorIndex(f"{catalog_name}.{schema_name}.{index}"), [], ALL_ROWS)
-    ]
+    """Column metadata of every table the agents own, in SCHEMA_INDEX_COLUMNS order."""
+    indexes = [f"{catalog_name}.{schema_name}.{index}" for index in agents.values()]
+    docs = [list(row) for index in indexes for row in read_column_index(index, SCHEMA_INDEX_COLUMNS)]
+    trace.record("schema_retrieval", index=", ".join(indexes), rows=len(docs), tables=sorted({doc[2] for doc in docs}))
+    return docs
 
 
 def select_schema_tables(
@@ -171,6 +156,13 @@ def select_schema_tables(
     foreign_keys = sorted({(doc[2], doc[9]) for doc in docs if doc[8] and doc[9]})
 
     question_vector = _embeddings(embedding_model_name()).embed_query(query)
+    sizes = {len(c.vector) for c in candidates}
+    if sizes != {len(question_vector)}:
+        raise RuntimeError(
+            f"The table embeddings have {sorted(sizes)} dimensions but {embedding_model_name()} gives "
+            f"{len(question_vector)}. Rebuild with `python -m local.seed_db --with-embeddings` using the same "
+            "LOCAL_EMBEDDING_MODEL as the runner."
+        )
     selected = select_tables(
         question_vector,
         candidates,
