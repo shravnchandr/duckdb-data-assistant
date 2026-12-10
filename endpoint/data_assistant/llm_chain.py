@@ -1,5 +1,4 @@
 import json
-from copy import deepcopy
 from typing import Any, Dict
 
 from endpoint.data_assistant.chains import (
@@ -16,9 +15,8 @@ class DataAssistant(DataAssistantChain):
         return router_runnable | orchestrate_sql_runnable | synthesize_step_runnable
 
     def _build_response_content(self, state: Dict[str, Any]) -> str:
-        new_state = deepcopy(state)
-        new_state.pop("token_usage", None)
-        return json.dumps(new_state)
+        # A shallow filtered copy: deep-copying every result row only to drop one key was wasted work.
+        return json.dumps({key: value for key, value in state.items() if key != "token_usage"})
 
     def _build_usage_content(self, state: Dict[str, Any]) -> Dict[str, Any]:
         return state.get("token_usage", {})
