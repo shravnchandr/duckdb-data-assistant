@@ -1,0 +1,28 @@
+[project]
+name = "data_assistant"
+version = "0.1.0"
+description = "Local natural-language SQL analysis with DuckDB."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[tool.uv]
+package = false
+default-groups = ["local"]
+
+[dependency-groups]
+local = [
+    "langchain>=0.3.27,<0.4",
+    "langchain-openai>=0.3,<0.4",
+    "langchain-anthropic>=0.3,<0.4",
+    "loguru>=0.7.3,<0.8",
+    "sqlparse>=0.5.5,<0.6",
+    "rich>=14.2.0,<15",
+    "pyyaml>=6",
+    "pydantic>=2",
+    "tenacity>=8",
+    "requests>=2",
+    "duckdb>=1.1",
+    "python-dotenv>=1",
+    "fastembed>=0.4",
+]

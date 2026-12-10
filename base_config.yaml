@@ -1,0 +1,12 @@
+llm_service:
+  models:
+    gpt-4.1: {}
+    gpt-4.1-mini: {}
+    gpt-4o: {}
+    gpt-4o-mini: {}
+    gpt-o1: {}
+    gpt-o1-mini: {}
+    genmini-2.5-flash: {}
+    genmini-2.5-pro: {}
+  parameters:
+    temperature: 0.0
