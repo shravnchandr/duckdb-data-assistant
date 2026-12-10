@@ -20,6 +20,11 @@ will turn into one DuckDB SQL query. The user's question is in the user message,
    - Watch for joins that multiply rows. An order has several items and can have several payments, so summing
      order-level values after joining order_items or order_payments double counts them. Aggregate at the right
      level first, or count distinct keys.
+   - The same applies to values from the "one" side of a join, such as a state's population or a category's
+     attributes: they repeat on every joined row. Never sum or average them after such a join. Aggregate the main
+     measure to the group level in one subquery, aggregate those values to the same group level in another (a
+     region's population is the sum of its states'), and join the two results. Never add a column to Group By just
+     to avoid aggregating it; that changes what one row means.
 
 3. **Filters and values.**
    - Use the column descriptions and example values to choose fields and match values exactly, including
@@ -33,6 +38,9 @@ will turn into one DuckDB SQL query. The user's question is in the user message,
    - Return what the question asks for: one row with the total when it asks for a total or a single figure, one
      row per group only when it asks for a breakdown or a list, and individual records only when it asks for them.
    - For "most common", "top" or "worst" questions without a number, return the top 20.
+   - When the question compares figures, for example one day against the average day of a period, compute every
+     figure being compared in the query and return them side by side in one row (for example the day's count, the
+     period's average daily count and their ratio), not one row per day, so the answer does not have to calculate.
    - Compute totals, averages, ratios, rates and percentages in the query, alongside the counts they are based on.
    - For an average, rate or percentage per group, also return the number of rows behind each group.
    - When a table description gives a formula for a metric, use it.
