@@ -1,10 +1,16 @@
 # DuckDB data assistant
 
+[![tests](https://github.com/shravnchandr/duckdb-data-assistant/actions/workflows/tests.yml/badge.svg)](https://github.com/shravnchandr/duckdb-data-assistant/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Ask questions in plain English or Portuguese about Olist's Brazilian e-commerce data.
-The assistant routes each question to the relevant dataset, plans and runs read-only
-DuckDB SQL, and answers in the language of the question, with a table or chart when
-appropriate. Follow-ups such as "and in 2018?" or "sort that by name" build on the
-previous answer.
+An LLM routes each question, plans read-only DuckDB SQL, and answers in the question's
+language with a table or chart. Follow-ups such as "and in 2018?" build on the last answer.
+
+**Key finding:** on this 17-table schema, sending the planner the whole schema beat
+retrieving only relevant tables (RAG). When retrieval missed one table, `exchange_rates`,
+the answer reported revenue ten times too high, with no error. See
+[Schema retrieval](#schema-retrieval-rag) for the measurements.
 
 ## Quick start
 

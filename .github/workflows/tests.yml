@@ -1,0 +1,24 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      # Python version comes from .python-version. The tests fake the model and use in-memory DuckDB,
+      # so they need no API key, Kaggle credentials or database.
+      - run: uv sync --locked
+      - run: uv run --locked pytest
+      - name: Lint (pyflakes and bugbear rules)
+        run: uvx ruff@0.8.4 check --select F,E9,B --target-version py312 .
