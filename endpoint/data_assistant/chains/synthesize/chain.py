@@ -57,6 +57,7 @@ def synthesize_step(global_state: DataAssistantState) -> dict:
                 stage_name="Running synthesize...",
                 model_name=llm,
                 user_query=global_state.user_query,
+                revised_query=global_state.revised_query or global_state.user_query,
                 # Fall back to inferring it from the question if the router did not name it.
                 response_language=global_state.user_language or "the language of the user's question",
                 agent_results=context,
