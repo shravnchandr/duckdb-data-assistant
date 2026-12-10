@@ -10,15 +10,17 @@ the Olist e-commerce and marketing funnel datasets.
 | `--json` | Print the assistant's structured response. |
 | `--plot` | Open a generated chart in a browser. |
 | `--verbose` | Stream detailed logs to the terminal. |
-| `--retrieval vector` | Retrieve relevant schema columns by embedding similarity. |
-| `--top-k 25` | Set the number of columns selected per agent in vector mode. |
+| `--retrieval vector` | Send the planner only the tables relevant to the question (see the README's schema retrieval section). |
+| `--top-k 4` | Set the number of tables matched by similarity in vector mode, before bridge and lookup tables. |
 
 The seed command writes `local/data/validation_catalog.duckdb`. By default it
-stores column metadata without embeddings. To use optional vector retrieval,
-build the index with the same embedding model that the runner will use.
+stores table metadata without embeddings. To use optional vector retrieval,
+embed the tables with the same embedding model that the runner will use, and
+check retrieval quality with `local.eval_retrieval`.
 
 ```bash
 uv run --locked python -m local.seed_db --with-embeddings
+uv run --locked python -m local.eval_retrieval
 uv run --locked python -m local.run --retrieval vector "Which state had the longest average delivery time?"
 ```
 
