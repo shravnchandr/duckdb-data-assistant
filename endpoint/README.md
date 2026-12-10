@@ -7,8 +7,14 @@ The router chooses from the agents registered in the local database's `agents`
 table (written by `local/seed_db.py`).
 Each agent receives table metadata from the local database, plans a query, and
 runs that query in DuckDB. When the router picks several agents, one agent plans
-a single query over all their tables. The synthesis step formats the answer and chart.
+a single query over all their tables. A failed query is repaired by a model call
+that sees the question, schema and plan. The synthesis step writes the answer and
+chart from the rows and each query plan, in the language the router detected.
 The result includes the underlying query rows and token usage.
+
+If a model call fails, the answer says so instead of reporting that no data was
+found; details go to the log. Prompts are in `data_assistant/prompts/`, with fixed
+instructions first so providers can cache them.
 
 ## Conversation history
 

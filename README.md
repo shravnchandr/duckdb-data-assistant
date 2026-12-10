@@ -1,8 +1,10 @@
-# Local data assistant
+# DuckDB data assistant
 
-Ask questions about local DuckDB tables in natural language. The assistant routes
-questions to the relevant dataset, plans and runs read-only SQL, and returns an
-answer with a table or chart when appropriate.
+Ask questions in plain English or Portuguese about Olist's Brazilian e-commerce data.
+The assistant routes each question to the relevant dataset, plans and runs read-only
+DuckDB SQL, and answers in the language of the question, with a table or chart when
+appropriate. Follow-ups such as "and in 2018?" or "sort that by name" build on the
+previous answer.
 
 ## Quick start
 
@@ -25,11 +27,30 @@ uv run --locked python -m local.seed_db
 uv run --locked python -m local.run "Chart monthly revenue in 2017"
 ```
 
-The first seed downloads about 45 MB from Kaggle; later rebuilds reuse the files.
+The first seed downloads about 45 MB from Kaggle and a few MB of public reference
+data; later rebuilds reuse the files.
 
 Start the CLI without a question for interactive chat. Use `--json` for the
 structured response, `--show-prompts` to inspect the model inputs, or `--plot`
-to open charts in a browser.
+to open charts in a browser. See the [local runner documentation](local/README.md)
+for every option.
+
+## How it works
+
+1. **Route.** The router picks the datasets (agents) a question needs, or answers
+   directly for greetings and for operations on the previous answer, such as
+   translating it. It also rewrites follow-ups as standalone questions and notes the
+   user's language.
+2. **Plan.** For each question, a planner reads the schema of the chosen agents (table
+   and column descriptions with example values and join paths) and writes a query plan.
+   A question that needs both datasets gets one plan over all their tables.
+3. **Run.** The plan becomes one read-only DuckDB query. If it fails, a repair step
+   that sees the question, schema and plan fixes it. Results are capped at 1,000 rows.
+4. **Answer.** The answer step writes the response and chart from the rows and the
+   plan, in the user's language.
+
+The [query workflow documentation](endpoint/README.md) covers the code and the
+conversation history format.
 
 ## Data
 
@@ -64,12 +85,29 @@ and state, normalized the same way on both sides), `orders` has `order_purchase_
 (to `calendar` and `exchange_rates`), `calendar.month_start` joins to `inflation`, and
 state codes join to `states`, which join to `regions`.
 
-The loader renames `product_name_lenght` and `product_description_lenght` to
-`..._length`, and reduces the geolocation file to one row per zip code prefix so
-it can be joined without multiplying rows. Review text and category names are in
-Portuguese. A question that needs both agents is answered by one query over all
-their tables, joining marketing's `closed_deals` to commerce's `sellers` through
-`seller_id`.
+The loader also prepares the Olist data:
+
+- `orders` gains `days_late` (positive late, negative early) and `is_late`, so the
+  sign of a delivery delay is in the column name rather than in a formula.
+- `product_name_lenght` and `product_description_lenght` become `..._length`.
+- The geolocation file is reduced to one row per zip code prefix, so it can be
+  joined without multiplying rows.
+- Leads with no recorded channel get `unknown`, the same value as untracked ones.
+
+Review text and category names are in Portuguese. A question that needs both agents
+is answered by one query over all their tables, joining marketing's `closed_deals` to
+commerce's `sellers` through `seller_id`.
+
+## Configuration
+
+- `local/.env`: the chat model (`LOCAL_LLM_MODEL`, any LangChain `provider:model`), its
+  API key, the optional embedding model, and Kaggle credentials.
+- `base_config.yaml`: model parameters sent with every call (`temperature`,
+  `max_retries`, `timeout`). A parameter the model rejects as unsupported, such as
+  `temperature` on models that accept only their default, is dropped automatically
+  for the rest of the session.
+- `endpoint/data_assistant/config.yaml`: row limits, SQL repair attempts, how much
+  conversation history the router sees, and schema retrieval.
 
 ## Schema retrieval (RAG)
 
@@ -121,9 +159,11 @@ schema is too large to send whole.
 uv run --locked pytest
 ```
 
-The tests replace the model with canned responses and use an in-memory DuckDB
-table, so they need neither an API key nor the Olist database.
+The tests replace the model with canned responses and use in-memory DuckDB tables,
+so they need neither an API key nor the Olist database.
 
-SQL stays on the local machine. The configured model provider receives the
-question, schema context with example values, the query plans, and the query
-rows used to write the answer. See [local runner documentation](local/README.md) for options.
+## Privacy
+
+SQL runs on the local machine against a read-only database. The configured model
+provider receives the question, the recent conversation, the schema with example
+values, the query plans, and the query rows used to write the answer.
