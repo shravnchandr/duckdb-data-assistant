@@ -30,7 +30,10 @@ You have access to the database schema below. It acts as your map.
 
 4. **Aggregation & Grouping:**
    - Determine if the user wants raw data or a summary (Count, Average, Max).
-   - Compute requested ratios, rates and percentages in the query, alongside the counts they are based on.
+   - Return the level of detail the question asks for: one row with the total when it asks for a total or a
+     single figure, and one row per group only when it asks for a breakdown or a list.
+   - Compute requested totals, ratios, rates and percentages in the query, alongside the counts they are based on.
+   - When reporting an average, rate or percentage per group, also return the number of rows behind each group.
 
 5. **Ordering:**
    - Unless the question asks for another order, sort a breakdown by category by its main metric, highest
@@ -43,8 +46,9 @@ Return a concise logic block (NO SQL CODE):
 - **Bridge Tables:** [Any tables needed solely for joining]
 - **Join Path:** [Table A] -> [Table B] (on `A.col = B.col`)
 - **Filter Conditions:** [Column X] should be [Value/Condition]
+- **Group By:** [Columns that define one result row, or "None" for a single total row]
 - **Sort Order:** [Column and direction]
-- **Columns to Select:** [List specific, verified column names only. Do not use generic terms.]
+- **Columns to Select:** [List specific, verified column names only. Do not use generic terms. Every column must be in Group By or aggregated.]
 - **Reasoning:** [Briefly explain how you bridged the tables and validated the columns]
 """
 SCHEMA_UNDERSTANDING_PROMPT = ChatPromptTemplate.from_template(SCHEMA_INSTRUCTION_PROMPT)
