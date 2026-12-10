@@ -1,6 +1,4 @@
-import os
 from collections.abc import Mapping
-from typing import Dict
 
 import yaml
 
@@ -51,41 +49,3 @@ def merge_yaml_files(base_path=None, custom_path=None):
             custom = yaml.safe_load(f2) or {}
 
     return deep_merge(base, custom)
-
-
-def load_files_to_dict(path_config: Dict[str, str], base_path: str | None = None) -> Dict[str, str]:
-    """Loads content from multiple files specified in a configuration dictionary.
-
-    This function iterates through a dictionary where keys are identifiers
-    (e.g., 'hyde_prompt') and values are the paths to the corresponding files.
-    It reads each file and returns a dictionary mapping the identifier to its content.
-
-    Args:
-        path_config: A dictionary where keys are the desired names and
-                     values are the paths to the text files.
-        base_path: The base directory to resolve relative paths from.
-                   If None, it defaults to the directory of the script
-                   where this function is called.
-
-    Returns:
-        A dictionary mapping the keys from path_config to the string
-        content of the corresponding files.
-
-    Raises:
-        FileNotFoundError: If a file specified in the path_config cannot be found.
-        IOError: If there is an issue reading a file.
-    """
-    if base_path is None:
-        # Get the directory of the file that *calls* this function
-        import inspect
-
-        base_path = os.path.dirname(os.path.abspath(inspect.stack()[1].filename))
-
-    loaded_content = {}
-    for name, file_path in path_config.items():
-        # os.path.join correctly handles if file_path is already an absolute path
-        full_path = os.path.join(base_path, file_path)
-        with open(full_path, "r", encoding="utf-8") as file:
-            loaded_content[name] = file.read()
-
-    return loaded_content

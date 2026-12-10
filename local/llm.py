@@ -60,8 +60,7 @@ class LocalEmbeddings:
 class TokenUsageCallbackHandler(BaseCallbackHandler):
     """Collects token counts for a single gateway call.
 
-    Report shape follows utility/token_usage.py (prompt/completion totals plus
-    per-step details).
+    The report has prompt, completion and total token counts, plus per-step details.
     """
 
     def __init__(self) -> None:

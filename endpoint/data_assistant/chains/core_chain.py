@@ -32,11 +32,6 @@ class DataAssistantChain(RAGChain):
         logger.info(f"[ParseRequest] messages_received | count={len(messages)}")
 
         current_message = messages[-1]
-        # history_messages = messages[:-1] if len(messages) > 1 else []
-
-        # logger.debug(
-        #     f"[ParseRequest] history_size={len(history_messages)}"
-        # )
 
         # --- Extract content ---
         current_content = (

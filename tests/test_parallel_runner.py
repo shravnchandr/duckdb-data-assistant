@@ -1,6 +1,6 @@
 """ParallelRunner: order, failures and no hidden retries."""
 
-from core.parrallel_engine import ParallelRunner
+from core.parallel_engine import ParallelRunner
 
 
 def test_no_inputs():
