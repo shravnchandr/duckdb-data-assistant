@@ -33,8 +33,12 @@ class SQLRepairManager:
         llm: str,
         max_retries: int = 3,
         repair_context: dict[str, str] | None = None,
+        max_rows: int | None = None,
     ):
         self.current_sql = initial_sql
+        # Fetch at most this many rows; truncated records whether the query returned more.
+        self.max_rows = max_rows
+        self.truncated = False
         # Question, schema and plan, so a repair keeps the query's meaning instead of guessing columns.
         self.repair_context = repair_context or {}
         self.cursor = cursor
@@ -68,8 +72,14 @@ class SQLRepairManager:
         if not self.cursor.description:
             return []
         columns = [desc[0] for desc in self.cursor.description]
-        rows = [dict(zip(columns, row)) for row in self.cursor.fetchall()]
-        logger.info(f"[SQLExecute] success | agent={self.agent_name} | rows={len(rows)}")
+        if self.max_rows is None:
+            fetched = self.cursor.fetchall()
+        else:
+            fetched, self.truncated = self.cursor.fetch_limited(self.max_rows)
+        rows = [dict(zip(columns, row)) for row in fetched]
+        logger.info(
+            f"[SQLExecute] success | agent={self.agent_name} | rows={len(rows)} | truncated={self.truncated}"
+        )
         return rows
 
     def _repair(self, attempt: int, attempts: int) -> bool:
@@ -106,11 +116,12 @@ def _execute_sql_with_retry(
     agent_name: str,
     llm: str,
     repair_context: dict[str, str] | None = None,
-) -> tuple[list, str, str | None, dict]:
-    """Returns rows, final_sql, error (None on success) and the token usage of repair calls."""
-    manager = SQLRepairManager(initial_sql, cursor, agent_name, llm, max_retries, repair_context)
+    max_rows: int | None = None,
+) -> tuple[list, str, str | None, bool, dict]:
+    """Returns rows, final_sql, error (None on success), whether rows were truncated, and repair token usage."""
+    manager = SQLRepairManager(initial_sql, cursor, agent_name, llm, max_retries, repair_context, max_rows)
     rows, final_sql, error = manager.execute()
-    return rows, final_sql, error, manager.token_usage
+    return rows, final_sql, error, manager.truncated, manager.token_usage
 
 
 def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
@@ -121,6 +132,7 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
     catalog_name: str = inputs["catalog_name"]
     schema_name: str = inputs["schema_name"]
     max_sql_retries: int = inputs["max_sql_retries"]
+    max_rows_fetched: int | None = inputs.get("max_rows_fetched")
     schema_retrieval: dict = inputs.get("schema_retrieval") or {}
 
     total_token_usage: dict = {
@@ -201,7 +213,7 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
 
         logger.debug(f"[SQLAgent] raw_sql_preview | agent={agent_name} | " f"sql=\n{pretty_sql}")
 
-        result_data, final_sql, sql_error, retry_token_usage = _execute_sql_with_retry(
+        result_data, final_sql, sql_error, truncated, retry_token_usage = _execute_sql_with_retry(
             cursor=cursor,
             initial_sql=raw_sql,
             max_retries=max_sql_retries,
@@ -212,6 +224,7 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
                 "schema_context": schema_str,
                 "query_plan": instruction_text,
             },
+            max_rows=max_rows_fetched,
         )
         logger.info(
             f"[SQLAgent] execution_complete | agent={agent_name} | "
@@ -248,6 +261,7 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
                 final_sql=final_sql,
                 result_data=result_data,
                 status="success",
+                truncated=truncated,
             )
         out = output_model.model_dump(mode="json")
         out["token_usage"] = total_token_usage

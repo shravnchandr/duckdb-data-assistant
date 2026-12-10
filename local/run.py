@@ -168,7 +168,8 @@ def make_printer(show_prompts: bool):
             if not event["ok"]:
                 console.print(Text(event["error"], style="red"))
         elif kind == "sql_rows":
-            console.print(f"{tag}[green]{event['row_count']} rows returned[/]")
+            cut_off = " (cut off; the query returned more)" if event.get("truncated") else ""
+            console.print(f"{tag}[green]{event['row_count']} rows returned{cut_off}[/]")
 
     return print_event
 
