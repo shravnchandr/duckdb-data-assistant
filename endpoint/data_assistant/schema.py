@@ -38,6 +38,7 @@ class DataAssistantState(BaseModel):
 
     agents_to_use: list[str] = Field(default_factory=list)
     revised_query: str | None = Field(default=None)
+    user_language: str | None = Field(default=None, description="Language of the user's question, from the router")
     direct_answer_content: dict[str, Any] | None = Field(default=None)
 
     sql_queries_map: dict[str, Any] = Field(default_factory=dict)

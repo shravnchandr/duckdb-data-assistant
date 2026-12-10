@@ -79,6 +79,7 @@ def router_step(global_state: dict[str, Any]) -> DataAssistantState:
 
         global_state_obj.agents_to_use = data.get("agents_to_use") or []
         global_state_obj.revised_query = data.get("query_for_agents") or global_state_obj.user_query
+        global_state_obj.user_language = data.get("user_language") or None
         raw_direct_answer_content = data.get("direct_answer_content", None)
         if isinstance(raw_direct_answer_content, str):
             raw_direct_answer_content = json.loads(raw_direct_answer_content)
