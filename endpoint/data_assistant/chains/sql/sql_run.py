@@ -1,5 +1,6 @@
 """Run one SQL agent: plan a query from the schema, generate SQL, execute it and repair it on errors."""
 
+import math
 import traceback
 from decimal import Decimal
 from typing import Any, cast
@@ -24,9 +25,39 @@ COMBINED_AGENT_SEPARATOR = "+"
 
 
 def _plain_number(value: Any) -> Any:
-    """DuckDB returns DECIMAL for expressions such as count(*) * 100.0. Left as Decimal, they were serialized as
-    strings in the response; as floats they stay numbers and are rounded for display."""
-    return float(value) if isinstance(value, Decimal) else value
+    """Make a result value safe for the JSON response.
+
+    DuckDB returns DECIMAL for expressions such as count(*) * 100.0; left as Decimal they were serialized as strings,
+    so they become floats. Division by zero gives inf, and some aggregates give NaN; json.dumps writes these as
+    Infinity and NaN, which are not valid JSON, so they become None (null).
+    """
+    if isinstance(value, Decimal):
+        value = float(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _unique_column_names(names: list[str]) -> list[str]:
+    """Suffix repeated names (seller_id, seller_id_2, ...) so building row dicts keeps every column."""
+    seen: dict[str, int] = {}
+    taken = set(names)
+    unique = []
+    for name in names:
+        if name not in seen:
+            seen[name] = 1
+            unique.append(name)
+            continue
+        n = seen[name]
+        while True:
+            n += 1
+            candidate = f"{name}_{n}"
+            if candidate not in taken:
+                break
+        seen[name] = n
+        taken.add(candidate)
+        unique.append(candidate)
+    return unique
 
 
 class SQLRepairManager:
@@ -78,7 +109,8 @@ class SQLRepairManager:
         self.cursor.execute(operation=self.current_sql)
         if not self.cursor.description:
             return []
-        columns = [desc[0] for desc in self.cursor.description]
+        # Repeated names, as in SELECT a.seller_id, b.seller_id, would otherwise overwrite each other in the dict.
+        columns = _unique_column_names([desc[0] for desc in self.cursor.description])
         if self.max_rows is None:
             fetched = self.cursor.fetchall()
         else:

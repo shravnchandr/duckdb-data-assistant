@@ -110,3 +110,20 @@ def test_decimal_results_become_numbers(duckdb_cursor, fake_llm):
     assert error is None
     assert rows == [{"pct": 200.0, "amount": 45.75}]
     assert all(type(v) is float for v in rows[0].values())
+
+
+def test_infinite_and_nan_results_become_null(duckdb_cursor, fake_llm):
+    """json.dumps writes inf and NaN as Infinity and NaN, which strict JSON parsers reject."""
+    fake_llm()
+    sql = "SELECT count(*) * 1.0 / 0 AS ratio, 'nan'::DOUBLE AS missing, 1.5 AS fine FROM orders"
+    rows, _, error = run(duckdb_cursor, sql, max_retries=0)
+    assert error is None
+    assert rows == [{"ratio": None, "missing": None, "fine": 1.5}]
+
+
+def test_repeated_column_names_keep_every_value(duckdb_cursor, fake_llm):
+    fake_llm()
+    sql = "SELECT 1 AS seller_id, 2 AS seller_id, 3 AS seller_id_2, 4 AS seller_id FROM orders LIMIT 1"
+    rows, _, error = run(duckdb_cursor, sql, max_retries=0)
+    assert error is None
+    assert rows == [{"seller_id": 1, "seller_id_3": 2, "seller_id_2": 3, "seller_id_4": 4}]
