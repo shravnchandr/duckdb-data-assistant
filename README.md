@@ -53,6 +53,15 @@ Portuguese. A question that needs both agents is answered by one query over all
 their tables, joining marketing's `closed_deals` to commerce's `sellers` through
 `seller_id`.
 
+## Tests
+
+```bash
+uv run --locked pytest
+```
+
+The tests replace the model with canned responses and use an in-memory DuckDB
+table, so they need neither an API key nor the Olist database.
+
 SQL stays on the local machine. The configured model provider receives the
 question, schema context with example values, the query plans, and the query
 rows used to write the answer. See [local runner documentation](local/README.md) for options.
