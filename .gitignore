@@ -1,5 +1,18 @@
+# Python and uv
 .venv/
 __pycache__/
 dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 
+# Secrets: keep only the example files
+.env
+.env.*
+!.env.example
+
+# Editor and OS files
 .DS_Store
+.idea/
+.vscode/
+.claude/settings.local.json
