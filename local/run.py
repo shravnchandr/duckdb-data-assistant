@@ -3,6 +3,7 @@
 
 import argparse
 import functools
+import html
 import json
 import re
 import sys
@@ -181,11 +182,11 @@ _HTML_LINK = re.compile(r'<a\s+href="([^"]*)"[^>]*>(.*?)</a>', re.IGNORECASE | r
 
 
 def _links_to_markdown(text: str) -> str:
-    return _HTML_LINK.sub(r"[\2](\1)", text)
+    return _HTML_LINK.sub(lambda m: f"[{html.unescape(m.group(2))}]({html.unescape(m.group(1))})", text)
 
 
 def _links_to_text(text: str) -> str:
-    return _HTML_LINK.sub(r"\2", text)
+    return _HTML_LINK.sub(lambda m: html.unescape(m.group(2)), text)
 
 
 def _sum_tokens(usage: Any) -> int:
