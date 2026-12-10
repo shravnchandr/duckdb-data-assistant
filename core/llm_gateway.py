@@ -8,6 +8,21 @@ from local.llm import TokenUsageCallbackHandler, local_chat_model
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable
+from loguru import logger
+
+# Error codes a provider returns when a request parameter is not accepted by the chosen model, such as
+# temperature on OpenAI's reasoning models.
+UNSUPPORTED_PARAMETER_CODES = {"unsupported_value", "unsupported_parameter"}
+
+
+def rejected_parameter(error: Exception) -> str | None:
+    """The parameter a provider rejected as unsupported by this model, or None for any other error."""
+    if getattr(error, "status_code", None) != 400:
+        return None
+    if getattr(error, "code", None) not in UNSUPPORTED_PARAMETER_CODES:
+        return None
+    param = getattr(error, "param", None)
+    return param if isinstance(param, str) else None
 
 
 class LLMGateway:
@@ -47,6 +62,8 @@ class LLMGateway:
         # Chat models are reused across calls so their HTTP connections are pooled.
         self._model_cache: Dict[str, Any] = {}
         self._model_cache_lock = threading.Lock()
+        # Parameters the configured model has rejected; they are left out of later calls.
+        self._rejected_parameters: set[str] = set()
 
     def _load_config_from_file(self, config_path: str) -> Dict[str, Any]:
         """Load and parse YAML configuration file."""
@@ -94,7 +111,6 @@ class LLMGateway:
 
         # Defaults, then the model's own parameters, then this call's.
         model_params = {**self.parameter, **(model_config.get("parameters") or {}), **(extra_param or {})}
-        llm = self._chat_model(model_params)
 
         # A fresh callback per call, passed in the invoke config, keeps token counts thread-safe
         # while the model itself is shared.
@@ -110,11 +126,23 @@ class LLMGateway:
                 f"Prompt must be either a string or ChatPromptTemplate, got {type(prompt).__name__}"
             )
 
-        chain: Runnable = prompt_template | llm | output_parser()  # type:ignore
-
         # Invoke the chain and record usage. Rate limits and server errors are retried inside the
         # provider SDK (max_retries in base_config.yaml), which also honors Retry-After.
-        result = chain.invoke(kwargs, config={"callbacks": [token_callback]})
+        while True:
+            params = {k: v for k, v in model_params.items() if k not in self._rejected_parameters}
+            chain: Runnable = prompt_template | self._chat_model(params) | output_parser()  # type:ignore
+            try:
+                result = chain.invoke(kwargs, config={"callbacks": [token_callback]})
+                break
+            except Exception as e:
+                # Some models accept only their default for a parameter, such as OpenAI's reasoning models for
+                # temperature. Drop a parameter the provider rejects, remember it, and try again without it.
+                param = rejected_parameter(e)
+                if param is None or param not in params:
+                    raise
+                logger.warning(f"[LLMGateway] model rejected parameter {param!r}; retrying without it | stage={stage_name}")
+                with self._model_cache_lock:
+                    self._rejected_parameters.add(param)
         token_callback.record_usage(step_name=stage_name, mode="single")
 
         # Return the result and the usage report

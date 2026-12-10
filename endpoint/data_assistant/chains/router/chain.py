@@ -60,11 +60,17 @@ def router_step(global_state: dict[str, Any]) -> DataAssistantState:
 
         global_state_obj.token_usage.router_step_token_usage = usage
 
-    except Exception:
+    except Exception as e:
         logger.exception("[RouterStep] LLM invocation failed")
         global_state_obj.revised_query = global_state_obj.user_query
-        global_state_obj.direct_answer_content = None
         global_state_obj.agents_to_use = []
+        # Say what happened instead of "no data": nothing was queried. Provider details stay in the log.
+        global_state_obj.direct_answer_content = {
+            "response": f"I couldn't answer because the language model call failed ({type(e).__name__}). "
+            "Check the model configuration; the log has the details.",
+            "table": {},
+            "chart": {},
+        }
         return global_state_obj
 
     try:
