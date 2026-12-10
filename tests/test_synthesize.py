@@ -91,3 +91,10 @@ def test_single_series_object_is_accepted():
 )
 def test_nothing_to_plot_returns_an_empty_chart(chart):
     assert post_process_chart(chart) == {}
+
+
+def test_history_answer_passes_a_plotly_chart_through():
+    plotly_chart = {"layout": {"title": "Pedidos por estado"}, "data": [{"x": ["SP"], "y": [1], "name": "Pedidos", "type": "bar"}]}
+    answer = {"response": "Traduzido", "table": {}, "chart": plotly_chart}
+    state = DataAssistantState(user_query="q", conversation_history=[], llm="m", direct_answer_content=answer)
+    assert synthesize_step(state)["final_chart_data"] == plotly_chart

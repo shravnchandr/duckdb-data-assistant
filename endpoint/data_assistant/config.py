@@ -13,3 +13,4 @@ llm_service = LLMGateway(config)
 sql_catalog = config["sql_catalog"]
 sql_application_config = config["sql_application_config"]
 schema_retrieval_config = config["schema_retrieval"]
+conversation_history_config = config.get("conversation_history") or {}

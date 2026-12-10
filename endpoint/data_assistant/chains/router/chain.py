@@ -5,9 +5,10 @@ Docstring for projects.endpoint.data_assistant.chains.router.chain
 import json
 from typing import Any
 
-from endpoint.data_assistant.config import llm_service
+from endpoint.data_assistant.config import conversation_history_config, llm_service
 from endpoint.data_assistant.prompts import ROUTER_PROMPT
 from endpoint.data_assistant.schema import DataAssistantState
+from endpoint.data_assistant.utility.history import history_for_prompt
 from endpoint.data_assistant.utility.llm_output import extract_json_object
 from langchain_core.runnables import Runnable, RunnableLambda
 from loguru import logger
@@ -31,9 +32,14 @@ def router_step(global_state: dict[str, Any]) -> DataAssistantState:
     agent_descriptions = get_agent_descriptions(global_state_obj.available_agents)
 
     history_json_str = json.dumps(
-        global_state_obj.conversation_history,
-        indent=4,
+        history_for_prompt(
+            global_state_obj.conversation_history,
+            max_messages=conversation_history_config.get("max_messages", 6),
+            max_table_rows=conversation_history_config.get("max_table_rows", 30),
+        ),
+        indent=2,
         ensure_ascii=False,
+        default=str,
     )
 
     # prompt = ROUTER_PROMPT.format(
@@ -129,9 +135,13 @@ def _as_direct_answer(raw: Any) -> dict[str, Any] | None:
             raw = {"response": raw}
     if not isinstance(raw, dict) or not raw.get("response"):
         return None
+    table = raw.get("table") if isinstance(raw.get("table"), dict) else {}
+    if table:
+        # Drop history-only fields such as total_rows and complete.
+        table = {"columns": table.get("columns") or [], "data": table.get("data") or []}
     return {
         "response": raw["response"],
-        "table": raw.get("table") if isinstance(raw.get("table"), dict) else {},
+        "table": table,
         "chart": raw.get("chart") if isinstance(raw.get("chart"), dict) else {},
     }
 

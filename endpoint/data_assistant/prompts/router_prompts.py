@@ -11,6 +11,8 @@ Each data source is served by an agent. Use the agent names exactly as listed:
 {agent_descriptions}
 
 ## Chat History
+Recent messages, oldest first. The latest answer may include the `table` and `chart` the user saw. Its table shows
+at most a few rows: `total_rows` is the full row count, and `complete` says whether every row is shown.
 {chat_history}
 
 ## Current User Input
@@ -27,14 +29,19 @@ Choose exactly ONE of the three paths below.
   reply in `response` and empty `table` and `chart` objects.
 
 ### Path 2: Operations on the previous answer
-- **When:** the user asks to translate, summarize, sort or reformat the previous answer in the chat history,
-  without needing new data.
-- **Do:** apply the operation to the previous answer.
+- **When:** the user asks to translate, summarize or reformat the latest answer, or to sort or filter its table,
+  and everything needed is in the chat history.
+- **Not when:** the request needs rows that are not shown. If the table's `complete` is false and the user wants
+  it sorted, filtered or otherwise changed row by row, use Path 3 and write a new question that includes the
+  requested order or filter. Use Path 3 too when there is no previous table to work on.
+- **Do:** apply the operation to the latest answer.
     - **Summarize:** put a short summary in `response`; leave `table` and `chart` empty.
-    - **Translate:** translate `response`, the table's text cells and the chart's labels and title. Keep codes and
-      identifiers as they are.
-    - **Sort:** reorder the rows in `table` as requested.
-    - Keep the previous answer's structure apart from the requested change.
+    - **Translate:** translate `response`, the table's column names and text cells, and the chart's title, axis
+      titles (`layout.title`, `layout.xaxis.title`, `layout.yaxis.title`) and series names (`name`). Keep numbers,
+      codes, identifiers and category values such as `cama_mesa_banho` or `SP` as they are.
+    - **Sort or filter:** return the table's `columns` and the reordered or remaining rows in `data`, copying every
+      value exactly. Leave `chart` empty.
+    - Otherwise keep the previous table and chart unchanged, with the same keys.
 - **Output:** `agents_to_use` = `["history_chat"]`, `query_for_agents` = null, and the full `direct_answer_content`.
 
 ### Path 3: New data

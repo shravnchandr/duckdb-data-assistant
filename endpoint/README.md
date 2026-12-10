@@ -9,3 +9,14 @@ Each agent receives table metadata from the local database, plans a query, and
 runs that query in DuckDB. When the router picks several agents, one agent plans
 a single query over all their tables. The synthesis step formats the answer and chart.
 The result includes the underlying query rows and token usage.
+
+## Conversation history
+
+Requests carry `conversation_history`, a list of `{"role": "user" | "assistant", "content": ...}` messages,
+oldest first. An assistant message may also include the `table` and `chart` the client received
+(`final_table_data` and `final_chart_data`), so follow-ups such as "sort that" or "translate the chart" can use
+them.
+
+The router sees only the last `max_messages` messages, and only the latest answer keeps its table and chart,
+cut to `max_table_rows` rows and marked with its total row count. Both limits are in `config.yaml`. Requests to
+sort or filter a table that was cut are answered with a new query instead of by editing the partial table.
