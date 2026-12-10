@@ -97,3 +97,13 @@ def test_history_answer_table_drops_history_only_fields(route):
     state = route(decision(agents_to_use=["history_chat"], direct_answer_content={"response": "Sorted", "table": table, "chart": {}}))
     assert state.agents_to_use == ["history_chat"]
     assert state.direct_answer_content["table"] == {"columns": ["state"], "data": [{"state": "SP"}]}
+
+
+def test_model_failure_is_reported_instead_of_no_data(fake_llm, monkeypatch):
+    monkeypatch.setattr(router_chain, "get_agent_descriptions", lambda agents: "")
+    fake_llm(RuntimeError("401 invalid key"))
+    state = router_chain.router_step({"user_query": "q", "conversation_history": [], "llm": "m",
+                                      "available_agents": ["commerce"]})
+    assert state.agents_to_use == []
+    assert "language model call failed (RuntimeError)" in state.direct_answer_content["response"]
+    assert "401" not in state.direct_answer_content["response"]

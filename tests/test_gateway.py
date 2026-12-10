@@ -69,3 +69,67 @@ def test_returns_the_result_and_this_calls_token_usage():
 def test_unknown_model_name_is_rejected():
     with pytest.raises(ValueError):
         gateway(ModelFactory()).invoke("Say hi", model_name="nope")
+
+
+def unsupported(param="temperature", code="unsupported_value", status=400):
+    import httpx
+    import openai
+
+    body = {"message": f"Unsupported value: '{param}'", "type": "invalid_request_error", "param": param, "code": code}
+    response = httpx.Response(status, request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions"),
+                              json={"error": body})
+    error_class = openai.BadRequestError if status == 400 else openai.InternalServerError
+    return error_class(f"Error code: {status}", response=response, body=body)
+
+
+class PickyFactory(ModelFactory):
+    """Builds models that fail with the given error whenever a rejected parameter is set."""
+
+    def __init__(self, error, rejects="temperature"):
+        super().__init__()
+        self.error, self.rejects = error, rejects
+
+    def __call__(self, extra_params=None, callbacks=None):
+        params = dict(extra_params or {})
+        self.built.append(params)
+        if self.rejects in params:
+            from langchain_core.runnables import RunnableLambda
+
+            def fail(_):
+                raise self.error
+            return RunnableLambda(fail)
+        return GenericFakeChatModel(messages=iter([reply("ok"), reply("again")]))
+
+
+def test_rejected_parameter_is_dropped_remembered_and_retried():
+    factory = PickyFactory(unsupported())
+    gw = gateway(factory)
+    result, usage = gw.invoke("Say {x}", model_name="model-b", x="hi")
+    assert result == "ok" and usage["total_tokens"] == 7
+    assert [("temperature" in p) for p in factory.built] == [True, False]
+    result, _ = gw.invoke("Say {x}", model_name="model-b", x="hi")
+    assert result == "again" and len(factory.built) == 2  # later calls reuse the model built without it
+
+
+def test_other_bad_requests_are_raised():
+    import openai
+
+    gw = gateway(PickyFactory(unsupported(code="context_length_exceeded")))
+    with pytest.raises(openai.BadRequestError):
+        gw.invoke("Say {x}", model_name="model-b", x="hi")
+
+
+def test_a_rejected_parameter_that_was_not_sent_is_raised():
+    import openai
+
+    gw = gateway(PickyFactory(unsupported(param="top_p"), rejects="temperature"))
+    with pytest.raises(openai.BadRequestError):
+        gw.invoke("Say {x}", model_name="model-b", x="hi")
+
+
+def test_server_errors_are_not_treated_as_rejected_parameters():
+    from core.llm_gateway import rejected_parameter
+
+    assert rejected_parameter(unsupported(status=500)) is None
+    assert rejected_parameter(ValueError("unsupported_value")) is None
+    assert rejected_parameter(unsupported()) == "temperature"
