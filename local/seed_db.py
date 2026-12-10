@@ -21,7 +21,7 @@ import duckdb
 import requests
 
 from .bootstrap import install
-from .catalog import Column, IndexEntry, fq, staged_database, write_agents, write_index
+from .catalog import Column, IndexEntry, TableDoc, fq, staged_database, write_agents, write_index, write_table_index
 from .llm import LocalEmbeddings
 from .reference_data import REFERENCE_DIR, city_key_sql
 from .reference_data import download as download_reference_data
@@ -485,7 +485,7 @@ def build(source: Path = RAW_DIR, *, with_embeddings: bool = False) -> None:
     embeddings = LocalEmbeddings() if with_embeddings else None
     with staged_database() as conn:
         for agent, tables in TABLES.items():
-            entries = []
+            entries, table_docs = [], []
             for name, table in tables.items():
                 conn.execute(f"CREATE TABLE {fq(name)} AS {table_sql(table, sources[table.source] / table.csv)}")
                 count, profile = table_profile(conn, name, [col.name for col in table.columns])
@@ -493,7 +493,9 @@ def build(source: Path = RAW_DIR, *, with_embeddings: bool = False) -> None:
                 for col in table.columns:
                     examples, nullable = profile[col.name]
                     entries.append(IndexEntry(name, table.description, col, examples, nullable))
-            write_index(conn, agent, entries, embeddings)
+                table_docs.append(TableDoc(name, table.description, count, table.columns))
+            write_index(conn, agent, entries)
+            write_table_index(conn, agent, table_docs, embeddings)
         write_agents(conn, AGENTS)
 
 
@@ -501,6 +503,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--source", type=Path, default=RAW_DIR,
                         help=f"Directory holding the 11 Olist CSVs (default: {RAW_DIR}, downloaded if missing).")
-    parser.add_argument("--with-embeddings", action="store_true", help="Build vectors for optional schema retrieval.")
+    parser.add_argument("--with-embeddings", action="store_true",
+                        help="Embed each table for optional vector schema retrieval (--retrieval vector).")
     args = parser.parse_args()
     build(args.source, with_embeddings=args.with_embeddings)

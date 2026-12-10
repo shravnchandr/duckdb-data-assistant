@@ -15,9 +15,7 @@ from endpoint.data_assistant.prompts import (
 from endpoint.data_assistant.schema import SQLAgentOutput
 from endpoint.data_assistant.utility.llm_output import extract_sql
 from endpoint.data_assistant.utility.sql_util import get_db_cursor
-from endpoint.data_assistant.utility.vector_util import (
-    retrieve_schemas_str,
-)
+from endpoint.data_assistant.utility.vector_util import retrieve_schema_context
 from local.warehouse import agent_registry
 from loguru import logger
 
@@ -200,24 +198,22 @@ def run_sql_agent(inputs: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 f"No collection mapping found for agent: {unknown}. Available agent names: {list(registry)}"
             )
-        collections = [registry[registered[name.lower()]][0] for name in names]
+        # Registered agent name -> its column index table.
+        agents = {registered[name.lower()]: registry[registered[name.lower()]][0] for name in names}
         # Report the registered spelling, whatever casing the caller used.
-        agent_name = COMBINED_AGENT_SEPARATOR.join(registered[name.lower()] for name in names)
+        agent_name = COMBINED_AGENT_SEPARATOR.join(agents)
         connection, cursor = get_db_cursor()
 
         logger.debug(
             f"[SQLAgent] schema_retrieval | agent={agent_name} | "
             f"catalog={catalog_name} | schema={schema_name}"
         )
-        schema_str = "\n".join(
-            retrieve_schemas_str(
-                catalog_name=catalog_name,
-                schema_name=schema_name,
-                collection_name=collection,
-                query=revised_query,
-                retrieval=schema_retrieval,
-            )
-            for collection in collections
+        schema_str = retrieve_schema_context(
+            catalog_name=catalog_name,
+            schema_name=schema_name,
+            agents=agents,
+            query=revised_query,
+            retrieval=schema_retrieval,
         )
         instruction_text, usage_instruction = llm_service.invoke(
             prompt=SCHEMA_UNDERSTANDING_PROMPT,

@@ -95,7 +95,7 @@ def _tag_sql_agent_threads(sql_chain_module) -> None:
 
 def _trace_schema_context(sql_run_module) -> None:
     """Record the size of the schema text each agent hands to the query-plan prompt."""
-    retrieve = sql_run_module.retrieve_schemas_str
+    retrieve = sql_run_module.retrieve_schema_context
 
     @functools.wraps(retrieve)
     def traced(*args, **kwargs) -> str:
@@ -109,7 +109,7 @@ def _trace_schema_context(sql_run_module) -> None:
         )
         return schema_str
 
-    sql_run_module.retrieve_schemas_str = traced
+    sql_run_module.retrieve_schema_context = traced
 
 
 # ============================================================
@@ -150,22 +150,15 @@ def make_printer(show_prompts: bool):
         elif kind == "llm_error":
             console.print(f"{tag}[red]LLM call failed:[/] {escape(event['error'])}")
         elif kind == "schema_retrieval":
-            if event["filters"]:
-                console.print(f"{tag}key expansion: read {event['rows']} columns of the matched tables to add their PK/FK columns")
-                return
             console.rule(f"{tag}2a. Schema retrieval", align="left")
-            if event["zero_query_vector"]:
-                console.print(
-                    f"index [bold]{event['index']}[/]: {event['rows']} column docs across "
-                    f"{len(event['tables'])} tables"
-                )
-                return
-            console.print(f"index [bold]{event['index']}[/]: top {event['rows']} columns by similarity to the question")
-            by_table: dict[str, list[str]] = {}
-            for table, column, score in event["hits"]:
-                by_table.setdefault(table.rsplit(".", 1)[-1], []).append(f"{column} {score:.2f}")
-            for table, cols in by_table.items():
-                console.print(Text(f"  {table}: {', '.join(cols)}"))
+            console.print(
+                f"index [bold]{event['index']}[/]: {event['rows']} column docs across {len(event['tables'])} tables"
+            )
+        elif kind == "schema_selection":
+            console.print(f"{tag}vector selection from {event['candidates']} tables:")
+            for table, reason, score, detail in event["tables"]:
+                why = f" ({detail})" if detail else ""
+                console.print(Text(f"  {reason:8s} {table.rsplit('.', 1)[-1]:24s} similarity {score:.2f}{why}"))
         elif kind == "schema_context":
             console.print(
                 f"{tag}[dim]schema context ({event['mode']}): {event['tables']} tables, "
@@ -298,7 +291,8 @@ def main() -> None:
     parser.add_argument("--json", action="store_true", help="Print the raw endpoint response instead of a summary.")
     parser.add_argument("--retrieval", choices=["full", "vector"],
                         help="Schema retrieval mode (default: schema_retrieval.mode in config.yaml, i.e. full).")
-    parser.add_argument("--top-k", type=int, help="Columns kept per agent in vector mode (default: config.yaml).")
+    parser.add_argument("--top-k", type=int,
+                        help="Tables matched by similarity in vector mode, before bridges and lookups (default: config.yaml).")
     parser.add_argument("--plot", action="store_true", help="Open final_chart_data as a Plotly chart in your browser.")
     parser.add_argument("--verbose", action="store_true", help="Also stream the pipeline's own loguru logs.")
     args = parser.parse_args()
